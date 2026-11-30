@@ -13,6 +13,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 
+#include "CkCore/Ensure/CkEnsure_Tracker.h"
 #include "CkCore/Format/CkFormat.h"
 
 #include "CkEcs/EntityLifetime/CkEntityLifetime_Fragment.h"
@@ -1153,6 +1154,369 @@ bool FCkEntityLifetimeNet_TransferDefinitionBuiltChild_ReleasesConstructionDepen
         TEXT("transferring a definition-built child releases the old owner's count on the server")));
 
     Add_End(this);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// Dependent-count rows. Subject: ACk_AutoTest_NetSubject_LateDependent_UE (L - LH - LD late, P - PD early).
+
+namespace ck_entity_lifetime_net_late_dependent_spec
+{
+    using namespace ck_entity_lifetime_net_transfer_spec;
+
+    // P counts itself and PD, the definition child built inside its construction.
+    inline constexpr auto EarlyOwnerExpectedDependents = 2;
+
+    struct FLateDependentRoles
+    {
+        FCk_Handle LateOwner;
+        FCk_Handle LateHolder;
+        FCk_Handle LateChild;
+        FCk_Handle EarlyOwner;
+        FCk_Handle EarlyChild;
+    };
+
+    struct FLateDependentState
+    {
+        FLateDependentRoles Server;
+        FLateDependentRoles Client;
+        uint64 DependentCountEnsuresBefore = 0;
+        bool EarlyOwnerCompletedBeforeEarlyChild = false;
+    };
+
+    auto
+        Get_DependentCountEnsureCount()
+        -> uint64
+    {
+        auto Count = uint64{0};
+
+        for (const auto& Occurrence : ck::ensure::Get_EnsureOccurrenceTracker().GetSnapshot())
+        {
+            if (Occurrence.Signature.File.ToString().Contains(TEXT("CkEntityReplicationDriver_Fragment")) &&
+                Occurrence.Signature.Expression.Contains(TEXT("_NumSyncedDependentReplicationDrivers <= _ExpectedNumberOfDependentReplicationDrivers")))
+            { Count += Occurrence.Count; }
+        }
+
+        return Count;
+    }
+
+    auto
+        Get_IsDependentsReplicationComplete(
+            const FCk_Handle& InHandle)
+        -> bool
+    {
+        return Get_IsAlive(InHandle)
+            && UCk_Utils_EntityReplicationDriver_UE::Has(InHandle)
+            && UCk_Utils_EntityReplicationDriver_UE::Get_IsReplicationCompleteAllDependents(InHandle);
+    }
+
+    auto
+        Get_IsDependentCountInStep(
+            const FCk_Handle& InHandle)
+        -> bool
+    {
+        const auto* Driver = Get_Driver(InHandle);
+        return Driver != nullptr && Driver->Get_IsReplicationCompleteOnAllDependents();
+    }
+
+    auto
+        Get_ExpectedDependents(
+            const FCk_Handle& InHandle)
+        -> int32
+    {
+        const auto* Driver = Get_Driver(InHandle);
+        return Driver != nullptr ? Driver->Get_ExpectedNumberOfDependentReplicationDrivers() : INDEX_NONE;
+    }
+
+    auto
+        Describe_LateEntity(
+            const FLateDependentRoles& InRoles,
+            const FCk_Handle& InHandle)
+        -> FString
+    {
+        if (Get_IsReclaimed(InHandle))
+        { return TEXT("none"); }
+
+        if (InHandle == InRoles.LateOwner) { return TEXT("L"); }
+        if (InHandle == InRoles.LateHolder) { return TEXT("LH"); }
+        if (InHandle == InRoles.LateChild) { return TEXT("LD"); }
+        if (InHandle == InRoles.EarlyOwner) { return TEXT("P"); }
+        if (InHandle == InRoles.EarlyChild) { return TEXT("PD"); }
+
+        if (UCk_Utils_EntityLifetime_UE::Get_IsTransientEntity(InHandle))
+        { return TEXT("the transient entity"); }
+
+        return ck::Format_UE(TEXT("an unrelated entity [{}]"), InHandle);
+    }
+
+    auto
+        Get_LateDependentProblems(
+            UWorld* InWorld,
+            bool InIsServer,
+            FLateDependentRoles& OutRoles)
+        -> TArray<FString>
+    {
+        if (InWorld == nullptr)
+        { return TArray<FString>{ FString{TEXT("world unavailable")} }; }
+
+        using namespace ck::auto_test::lifetime_transfer;
+
+        auto Problems = TArray<FString>{};
+        DoResolve<FTag_LateDependent_LateOwner>(InWorld, TEXT("L"), OutRoles.LateOwner, Problems);
+        DoResolve<FTag_LateDependent_LateHolder>(InWorld, TEXT("LH"), OutRoles.LateHolder, Problems);
+        DoResolve<FTag_LateDependent_LateChild>(InWorld, TEXT("LD"), OutRoles.LateChild, Problems);
+        DoResolve<FTag_LateDependent_EarlyOwner>(InWorld, TEXT("P"), OutRoles.EarlyOwner, Problems);
+        DoResolve<FTag_LateDependent_EarlyChild>(InWorld, TEXT("PD"), OutRoles.EarlyChild, Problems);
+
+        if (NOT Problems.IsEmpty())
+        { return Problems; }
+
+        const auto ExpectUnder = [&](const FCk_Handle& InChild, const FCk_Handle& InOwner)
+        {
+            if (NOT Get_IsAliveUnder(InChild, InOwner))
+            {
+                Problems.Emplace(ck::Format_UE(TEXT("expected {} alive under {}; its lifetime owner is {}"),
+                    Describe_LateEntity(OutRoles, InChild), Describe_LateEntity(OutRoles, InOwner),
+                    Describe_LateEntity(OutRoles, Get_Owner(InChild))));
+            }
+        };
+
+        ExpectUnder(OutRoles.LateHolder, OutRoles.LateOwner);
+        ExpectUnder(OutRoles.LateChild, InIsServer ? OutRoles.LateHolder : OutRoles.LateOwner);
+        ExpectUnder(OutRoles.EarlyChild, OutRoles.EarlyOwner);
+
+        if (UCk_Utils_EntityReplicationDriver_UE::Has(OutRoles.LateHolder))
+        { Problems.Emplace(TEXT("LH has a replication driver; it must be a driverless plain entity")); }
+
+        const auto ExpectDriver = [&](const FCk_Handle& InHandle)
+        {
+            if (NOT UCk_Utils_EntityReplicationDriver_UE::Has(InHandle))
+            { Problems.Emplace(ck::Format_UE(TEXT("{} has no replication driver yet"), Describe_LateEntity(OutRoles, InHandle))); }
+        };
+
+        ExpectDriver(OutRoles.LateOwner);
+        ExpectDriver(OutRoles.LateChild);
+        ExpectDriver(OutRoles.EarlyOwner);
+        ExpectDriver(OutRoles.EarlyChild);
+
+        if (NOT InIsServer)
+        { return Problems; }
+
+        if (NOT Get_IsPublished(OutRoles.LateOwner) || NOT Get_IsPublished(OutRoles.EarlyOwner))
+        { Problems.Emplace(TEXT("L or P has not published its replication data yet")); }
+
+        if (NOT OutRoles.LateOwner.Has<FFragment_LateDependent_BeginPlayObservation>())
+        { Problems.Emplace(TEXT("L's BeginPlay has not built LD yet")); }
+
+        return Problems;
+    }
+
+    // Records whether the client's P reports replication complete while PD is not yet built under it.
+    auto
+        DoObserve_EarlyOwnerOrder(
+            const TSharedRef<FLateDependentState>& InState)
+        -> void
+    {
+        auto* ClientWorld = ck::auto_test::net::Get_ClientWorld(0);
+        auto NumAlive = 0;
+        const auto EarlyOwner = Find_Alive<ck::auto_test::lifetime_transfer::FTag_LateDependent_EarlyOwner>(ClientWorld, NumAlive);
+        const auto EarlyChild = Find_Alive<ck::auto_test::lifetime_transfer::FTag_LateDependent_EarlyChild>(ClientWorld, NumAlive);
+
+        if (Get_IsDependentsReplicationComplete(EarlyOwner) && NOT Get_IsAliveUnder(EarlyChild, EarlyOwner))
+        { InState->EarlyOwnerCompletedBeforeEarlyChild = true; }
+    }
+
+    auto
+        Add_StartAndBuild(
+            FAutomationTestBase* InTest,
+            const TSharedRef<FLateDependentState>& InState)
+        -> void
+    {
+        FAutomationTestBase::bSuppressLogErrors = true;
+        FAutomationTestBase::bSuppressLogWarnings = true;
+
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(NumPIEClients, FString{TEXT("/Engine/Maps/Entry")}));
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(ExpectedTotalWorlds, PIEReadyTimeoutSeconds));
+
+        const auto SpawnSubject = FCk_NetAutoTest_ServerAction::CreateLambda([InTest, InState](UWorld* InServer) -> void
+        {
+            InState->DependentCountEnsuresBefore = Get_DependentCountEnsureCount();
+
+            auto SpawnInfo = FActorSpawnParameters{};
+            SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+            const auto* Subject = InServer->SpawnActor<ACk_AutoTest_NetSubject_LateDependent_UE>(
+                ACk_AutoTest_NetSubject_LateDependent_UE::StaticClass(), FTransform::Identity, SpawnInfo);
+
+            if (Subject == nullptr)
+            { InTest->AddError(TEXT("server: SpawnActor of the late-dependent subject returned null")); }
+        });
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(SpawnSubject));
+
+        const auto ServerBuilt = FCk_NetAutoTest_Condition::CreateLambda([InState]() -> bool
+        {
+            DoObserve_EarlyOwnerOrder(InState);
+            return Get_LateDependentProblems(ck::auto_test::net::Get_ServerWorld(), true, InState->Server).IsEmpty();
+        });
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(InTest, ServerBuilt, BuildTimeoutSeconds,
+            TEXT("server: subject built (L published, LD built from L's BeginPlay and moved under LH; PD under P)")));
+
+        const auto ServerBuiltVerdict = FCk_NetAutoTest_Assertion::CreateLambda([InTest, InState]() -> bool
+        {
+            const auto Problems = Get_LateDependentProblems(ck::auto_test::net::Get_ServerWorld(), true, InState->Server);
+            return Check(InTest, Problems.IsEmpty(),
+                ck::Format_UE(TEXT("server: subject setup incomplete: {}"), FString::Join(Problems, TEXT("; "))));
+        });
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(InTest, ServerBuiltVerdict, TEXT("server subject setup")));
+
+        const auto ClientBuilt = FCk_NetAutoTest_Condition::CreateLambda([InState]() -> bool
+        {
+            DoObserve_EarlyOwnerOrder(InState);
+            return Get_LateDependentProblems(ck::auto_test::net::Get_ClientWorld(0), false, InState->Client).IsEmpty();
+        });
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(InTest, ClientBuilt, BuildTimeoutSeconds,
+            TEXT("client: subject replicated (LD under L, its nearest replicated ancestor; PD under P)")));
+
+        const auto ClientBuiltVerdict = FCk_NetAutoTest_Assertion::CreateLambda([InTest, InState]() -> bool
+        {
+            const auto Problems = Get_LateDependentProblems(ck::auto_test::net::Get_ClientWorld(0), false, InState->Client);
+            return Check(InTest, Problems.IsEmpty(),
+                ck::Format_UE(TEXT("client: subject not replicated: {}"), FString::Join(Problems, TEXT("; "))));
+        });
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(InTest, ClientBuiltVerdict, TEXT("client subject setup")));
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkEntityLifetimeNet_DefinitionChildBuiltFromOwnerBeginPlay_KeepsDependentCountsInStep,
+    "Ck.EntityLifetime.Net.DefinitionChildBuiltFromOwnerBeginPlay_KeepsDependentCountsInStep",
+    ck_entity_lifetime_net_transfer_spec::TestFlags)
+
+bool FCkEntityLifetimeNet_DefinitionChildBuiltFromOwnerBeginPlay_KeepsDependentCountsInStep::RunTest(const FString& Parameters)
+{
+    using namespace ck_entity_lifetime_net_late_dependent_spec;
+
+    const auto State = MakeShared<FLateDependentState>();
+    Add_StartAndBuild(this, State);
+
+    // LD was built from L's BeginPlay: if it is marked L's dependent, L's expected count must include it.
+    const auto ServerVerdict = FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+    {
+        const auto& Observation = State->Server.LateOwner.Get<ck::auto_test::lifetime_transfer::FFragment_LateDependent_BeginPlayObservation>();
+
+        UE_LOG(LogTemp, Display, TEXT("%s"), *ck::Format_UE(TEXT("server: at L's BeginPlay L was JustCreated [{}], had published [{}], "
+            "expected [{}]; LD built then was marked L's dependent [{}]; L expected after the build [{}]"),
+            Observation._OwnerWasJustCreated, Observation._OwnerHadPublished, Observation._OwnerExpectedBeforeBuild,
+            Observation._ChildWasMarkedDependent, Observation._OwnerExpectedAfterBuild));
+
+        auto Passed = Check(this, NOT (Observation._ChildWasMarkedDependent && Observation._OwnerHadPublished
+                && Observation._OwnerExpectedAfterBuild == Observation._OwnerExpectedBeforeBuild),
+            ck::Format_UE(TEXT("server: LD was marked a dependent of L although L had already published its expected count "
+                "[{}] before LD existed, and the build left it at [{}]: the flag and the count disagree"),
+                Observation._OwnerExpectedBeforeBuild, Observation._OwnerExpectedAfterBuild));
+
+        const auto* DriverLD = Get_Driver(State->Server.LateChild);
+        const auto IsMarkedNow = DriverLD != nullptr && DriverLD->Get_ReplicationData().Get_IsOwningEntityDriverDependentOnThis();
+
+        Passed = Check(this, NOT IsMarkedNow || Get_ExpectedDependents(State->Server.LateOwner) > Observation._OwnerExpectedBeforeBuild,
+            ck::Format_UE(TEXT("server: after LD moved under the driverless LH it is still marked L's dependent, but L's "
+                "expected count [{}] never counted it"), Get_ExpectedDependents(State->Server.LateOwner))) && Passed;
+
+        return Passed;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, ServerVerdict, TEXT("flag and count agree on the server")));
+
+    const auto Converged = FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool
+    {
+        return Get_IsDependentsReplicationComplete(State->Client.LateOwner) && Get_IsDependentCountInStep(State->Client.LateOwner);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this, Converged, ConvergeTimeoutSeconds,
+        TEXT("client: L's replication-complete fires and its synced dependent count equals its expected count")));
+
+    const auto ClientVerdict = FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+    {
+        const auto NewEnsures = Get_DependentCountEnsureCount() - State->DependentCountEnsuresBefore;
+
+        auto Passed = Check(this, NewEnsures == 0,
+            ck::Format_UE(TEXT("client: a synced dependent count exceeded its expected count {} time(s) (ensure "
+                "'Synced Dependent Replication Drivers ... is greater than the expected amount')"), NewEnsures));
+
+        Passed = Check(this, Get_IsDependentsReplicationComplete(State->Client.LateOwner),
+            TEXT("client: L's replication-complete on all dependents never fired")) && Passed;
+
+        Passed = Check(this, Get_IsDependentCountInStep(State->Client.LateOwner),
+            ck::Format_UE(TEXT("client: L's synced dependent count differs from its expected count [{}]"),
+                Get_ExpectedDependents(State->Client.LateOwner))) && Passed;
+
+        Passed = Check(this, Get_IsAliveUnder(State->Client.LateChild, State->Client.LateOwner),
+            ck::Format_UE(TEXT("client: LD should be alive under L; its lifetime owner is {}"),
+                Describe_LateEntity(State->Client, Get_Owner(State->Client.LateChild)))) && Passed;
+
+        return Passed;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, ClientVerdict, TEXT("client dependent count stays in step")));
+
+    ck_entity_lifetime_net_transfer_spec::Add_End(this);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkEntityLifetimeNet_DefinitionChildBuiltInOwnerConstruction_HoldsBackOwnerReplicationComplete,
+    "Ck.EntityLifetime.Net.DefinitionChildBuiltInOwnerConstruction_HoldsBackOwnerReplicationComplete",
+    ck_entity_lifetime_net_transfer_spec::TestFlags)
+
+bool FCkEntityLifetimeNet_DefinitionChildBuiltInOwnerConstruction_HoldsBackOwnerReplicationComplete::RunTest(const FString& Parameters)
+{
+    using namespace ck_entity_lifetime_net_late_dependent_spec;
+
+    const auto State = MakeShared<FLateDependentState>();
+    Add_StartAndBuild(this, State);
+
+    const auto ServerVerdict = FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+    {
+        const auto* DriverPD = Get_Driver(State->Server.EarlyChild);
+
+        auto Passed = Check(this, DriverPD != nullptr && DriverPD->Get_ReplicationData().Get_IsOwningEntityDriverDependentOnThis(),
+            TEXT("server: PD, built inside P's construction before P published, is not marked P's dependent"));
+
+        Passed = Check(this, Get_ExpectedDependents(State->Server.EarlyOwner) == EarlyOwnerExpectedDependents,
+            ck::Format_UE(TEXT("server: P's expected dependent count should be {} (P and PD); it is {}"),
+                EarlyOwnerExpectedDependents, Get_ExpectedDependents(State->Server.EarlyOwner))) && Passed;
+
+        return Passed;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, ServerVerdict, TEXT("PD is marked and counted on the server")));
+
+    const auto Converged = FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool
+    {
+        DoObserve_EarlyOwnerOrder(State);
+        return Get_IsDependentsReplicationComplete(State->Client.EarlyOwner) && Get_IsDependentCountInStep(State->Client.EarlyOwner);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this, Converged, ConvergeTimeoutSeconds,
+        TEXT("client: P's replication-complete fires with its synced dependent count equal to its expected count")));
+
+    const auto ClientVerdict = FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+    {
+        auto Passed = Check(this, NOT State->EarlyOwnerCompletedBeforeEarlyChild,
+            TEXT("client: P reported replication complete on all dependents before PD was built under it"));
+
+        Passed = Check(this, Get_IsDependentsReplicationComplete(State->Client.EarlyOwner) && Get_IsDependentCountInStep(State->Client.EarlyOwner),
+            ck::Format_UE(TEXT("client: P's replication-complete should fire once PD arrives (expected {})"),
+                Get_ExpectedDependents(State->Client.EarlyOwner))) && Passed;
+
+        Passed = Check(this, Get_ExpectedDependents(State->Client.EarlyOwner) == EarlyOwnerExpectedDependents,
+            ck::Format_UE(TEXT("client: P's replicated expected dependent count should be {}; it is {}"),
+                EarlyOwnerExpectedDependents, Get_ExpectedDependents(State->Client.EarlyOwner))) && Passed;
+
+        return Passed;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, ClientVerdict, TEXT("PD holds back P's replication-complete on the client")));
+
+    ck_entity_lifetime_net_transfer_spec::Add_End(this);
     return true;
 }
 
