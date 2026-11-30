@@ -55,6 +55,129 @@ namespace ck::auto_test::lifetime_transfer
 }
 
 // --------------------------------------------------------------------------------------------------------------------
+//
+// Subject for the Ck.EntityLifetime.Net.*DefinitionChildBuilt* dependent-count rows. Built on the server:
+//
+//   Root (actor-bridged)
+//   |- LateOwner  - LateHolder              (driverless plain entity, built on every machine)
+//   |             '- LateChild              (definition-built from LateOwner's BeginPlay, after LateOwner published,
+//   |                                        then moved under LateHolder: the world-item split shape)
+//   '- EarlyOwner - EarlyChild              (definition-built inside EarlyOwner's construction, before it published)
+//
+// --------------------------------------------------------------------------------------------------------------------
+
+namespace ck::auto_test::lifetime_transfer
+{
+    CK_DEFINE_ECS_TAG(FTag_LateDependent_Root);
+    CK_DEFINE_ECS_TAG(FTag_LateDependent_LateOwner);
+    CK_DEFINE_ECS_TAG(FTag_LateDependent_LateHolder);
+    CK_DEFINE_ECS_TAG(FTag_LateDependent_LateChild);
+    CK_DEFINE_ECS_TAG(FTag_LateDependent_EarlyOwner);
+    CK_DEFINE_ECS_TAG(FTag_LateDependent_EarlyChild);
+
+    struct CKTESTS_API FFragment_LateDependent_Holder
+    {
+        CK_GENERATED_BODY(FFragment_LateDependent_Holder);
+
+    public:
+        FCk_Handle _Holder;
+    };
+
+    // What LateOwner's BeginPlay saw on the server around building LateChild.
+    struct CKTESTS_API FFragment_LateDependent_BeginPlayObservation
+    {
+        CK_GENERATED_BODY(FFragment_LateDependent_BeginPlayObservation);
+
+    public:
+        bool _OwnerWasJustCreated = false;
+        bool _OwnerHadPublished = false;
+        bool _ChildWasMarkedDependent = false;
+        int32 _OwnerExpectedBeforeBuild = INDEX_NONE;
+        int32 _OwnerExpectedAfterBuild = INDEX_NONE;
+    };
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+UCLASS()
+class CKTESTS_API UCk_AutoTest_LateDependent_LateChild_ConstructionScript_UE : public UCk_Entity_ConstructionScript_PDA
+{
+    GENERATED_BODY()
+
+public:
+    CK_GENERATED_BODY(UCk_AutoTest_LateDependent_LateChild_ConstructionScript_UE);
+
+protected:
+    virtual auto
+    DoConstruct_Implementation(
+        FCk_Handle& InHandle) const
+        -> void override;
+};
+
+UCLASS()
+class CKTESTS_API UCk_AutoTest_LateDependent_EarlyChild_ConstructionScript_UE : public UCk_Entity_ConstructionScript_PDA
+{
+    GENERATED_BODY()
+
+public:
+    CK_GENERATED_BODY(UCk_AutoTest_LateDependent_EarlyChild_ConstructionScript_UE);
+
+protected:
+    virtual auto
+    DoConstruct_Implementation(
+        FCk_Handle& InHandle) const
+        -> void override;
+};
+
+UCLASS(BlueprintType)
+class CKTESTS_API UCk_AutoTest_LateDependent_LateOwner_EntityScript_UE : public UCk_EntityScript_UE
+{
+    GENERATED_BODY()
+
+public:
+    virtual auto
+    Construct(
+        FCk_Handle& InHandle,
+        const FInstancedStruct& InSpawnParams) -> ECk_EntityScript_ConstructionFlow override;
+
+    virtual auto
+    BeginPlay() -> void override;
+};
+
+UCLASS(BlueprintType)
+class CKTESTS_API UCk_AutoTest_LateDependent_EarlyOwner_EntityScript_UE : public UCk_EntityScript_UE
+{
+    GENERATED_BODY()
+
+public:
+    virtual auto
+    Construct(
+        FCk_Handle& InHandle,
+        const FInstancedStruct& InSpawnParams) -> ECk_EntityScript_ConstructionFlow override;
+};
+
+UCLASS(BlueprintType)
+class CKTESTS_API UCk_AutoTest_LateDependent_Root_EntityScript_UE : public UCk_EntityScript_WithActor_UE
+{
+    GENERATED_BODY()
+
+public:
+    virtual auto
+    Construct(
+        FCk_Handle& InHandle,
+        const FInstancedStruct& InSpawnParams) -> ECk_EntityScript_ConstructionFlow override;
+};
+
+UCLASS(BlueprintType)
+class CKTESTS_API ACk_AutoTest_NetSubject_LateDependent_UE : public ACk_AutoTest_NetSubject
+{
+    GENERATED_BODY()
+
+public:
+    ACk_AutoTest_NetSubject_LateDependent_UE();
+};
+
+// --------------------------------------------------------------------------------------------------------------------
 
 UCLASS()
 class CKTESTS_API UCk_AutoTest_LifetimeTransfer_DefinitionChild_ConstructionScript_UE : public UCk_Entity_ConstructionScript_PDA
