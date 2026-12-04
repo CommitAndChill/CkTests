@@ -7,6 +7,7 @@
 #include "CkCore/Macros/CkMacros.h"
 
 #include <Framework/Application/SlateApplication.h>
+#include <Framework/Docking/TabManager.h>
 #include <Misc/App.h>
 #include <Engine/Blueprint.h>
 #include <Kismet2/KismetEditorUtilities.h>
@@ -21,6 +22,11 @@
 void FCkTestsEditorModule::StartupModule()
 {
     ck::tests_editor::Log(TEXT("[CkTestsEditor] Module started."));
+
+    // The editor layout is per-user, shared by every project (%LOCALAPPDATA%/UnrealEngine/Editor/EditorLayout.json), so
+    // an unattended run's layout save would make every later editor reopen whatever tabs its tests left open.
+    if (FApp::IsUnattended())
+    { FGlobalTabmanager::Get()->SetCanSavePersistentLayouts(false); }
 
     // Tests drive Slate's pointer with FSlateApplication::SetCursorPos. Two problems follow:
     // - The next test in the same editor inherits the position: a widget that opens on hover or closes on
