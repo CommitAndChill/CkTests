@@ -12,6 +12,10 @@
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Misc/OutputDevice.h"
+#include "Misc/OutputDeviceRedirector.h"
+
+#include <atomic>
 
 #include "CkCore/Ensure/CkEnsure_Tracker.h"
 #include "CkCore/Format/CkFormat.h"
@@ -22,6 +26,7 @@
 #include "CkEcs/Net/EntityReplicationDriver/CkEntityReplicationDriver_Utils.h"
 #include "CkEcs/Subsystem/CkEcsWorld_Subsystem.h"
 
+#include "CkTests/CkTests_Log.h"
 #include "CkTests/Net/CkAutoTest_NetSubject_LifetimeTransfer.h"
 #include "CkTests/Net/CkNetAutomation_Common.h"
 
@@ -445,6 +450,94 @@ namespace ck_entity_lifetime_net_transfer_spec
         });
         ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(InTest, Restore, TEXT("restore log suppression statics")));
     }
+
+    // ----------------------------------------------------------------------------------------------------------------
+
+    inline constexpr auto DestroyRpcFunctionName = TEXT("Request_TriggerDestroyAssociatedEntity");
+    inline constexpr auto CaptureSentinel = TEXT("Ck.EntityLifetime.Net.OrdinaryTeardown_HostCreatesNoDestroyRpc: log capture is live");
+
+    // Serialize may run on the logging thread. Held by the row's commands, so releasing them unregisters it on every exit path.
+    class FDestroyRpcWatch final : public FOutputDevice
+    {
+    public:
+        ~FDestroyRpcWatch() override
+        {
+            Request_Stop();
+        }
+
+        auto
+            Request_Start()
+            -> void
+        {
+            if (_IsRegistered)
+            { return; }
+
+            GLog->AddOutputDevice(this);
+            _IsRegistered = true;
+        }
+
+        auto
+            Request_Stop()
+            -> void
+        {
+            if (NOT _IsRegistered)
+            { return; }
+
+            GLog->RemoveOutputDevice(this);
+            _IsRegistered = false;
+        }
+
+        auto
+            Get_NumDestroyRpcLines() const
+            -> int32
+        {
+            return _NumDestroyRpcLines.load();
+        }
+
+        auto
+            Get_HasSeenSentinel() const
+            -> bool
+        {
+            return _HasSeenSentinel.load();
+        }
+
+        auto
+            CanBeUsedOnAnyThread() const
+            -> bool override
+        {
+            return true;
+        }
+
+        auto
+            CanBeUsedOnMultipleThreads() const
+            -> bool override
+        {
+            return true;
+        }
+
+    protected:
+        auto
+            Serialize(
+                const TCHAR* InText,
+                ELogVerbosity::Type,
+                const FName&)
+            -> void override
+        {
+            if (InText == nullptr)
+            { return; }
+
+            if (FCString::Strstr(InText, DestroyRpcFunctionName) != nullptr)
+            { ++_NumDestroyRpcLines; }
+
+            if (FCString::Strstr(InText, CaptureSentinel) != nullptr)
+            { _HasSeenSentinel = true; }
+        }
+
+    private:
+        bool _IsRegistered = false;
+        std::atomic<int32> _NumDestroyRpcLines{0};
+        std::atomic<bool> _HasSeenSentinel{false};
+    };
 }
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -803,6 +896,83 @@ bool FCkEntityLifetimeNet_OrdinaryTeardown_DestroysEveryReplicatedMemberOnClient
         return Passed;
     });
     ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, Verdict, TEXT("ordinary teardown leaves no replicated member behind on the client")));
+
+    Add_End(this);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkEntityLifetimeNet_OrdinaryTeardown_HostCreatesNoDestroyRpc,
+    "Ck.EntityLifetime.Net.OrdinaryTeardown_HostCreatesNoDestroyRpc",
+    ck_entity_lifetime_net_transfer_spec::TestFlags)
+
+bool FCkEntityLifetimeNet_OrdinaryTeardown_HostCreatesNoDestroyRpc::RunTest(const FString& Parameters)
+{
+    using namespace ck_entity_lifetime_net_transfer_spec;
+
+    const auto State = MakeShared<FState>();
+    const auto Watch = MakeShared<FDestroyRpcWatch>();
+    Add_StartAndBuild(this, State, true);
+
+    const auto CountBefore = FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+    {
+        State->ClientMembersBefore = Get_AliveMembersWithDriver(ck::auto_test::net::Get_ClientWorld(0)).Num();
+
+        return Check(this, State->ClientMembersBefore == NumReplicatedMembers,
+            ck::Format_UE(TEXT("client: expected {} live replicated members before the teardown, counted {}"),
+                NumReplicatedMembers, State->ClientMembersBefore));
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, CountBefore, TEXT("member count before the teardown")));
+
+    const auto Destroy = FCk_NetAutoTest_ServerAction::CreateLambda([State, Watch](UWorld*) -> void
+    {
+        Watch->Request_Start();
+        UCk_Utils_EntityLifetime_UE::Request_DestroyEntity(State->Server.OwnerA);
+        UCk_Utils_EntityLifetime_UE::Request_DestroyEntity(State->Server.GrandOwner);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(Destroy));
+
+    const auto Converged = FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool
+    {
+        const auto& Client = State->Client;
+        return Get_IsReclaimed(Client.OwnerA)
+            && Get_IsReclaimed(Client.Child)
+            && Get_IsReclaimed(Client.GrandOwner)
+            && Get_IsReclaimed(Client.MidOwner)
+            && Get_IsReclaimed(Client.ChildOfMid)
+            && Get_AliveMembersWithDriver(ck::auto_test::net::Get_ClientWorld(0)).Num() == NumMembersAfterTeardown;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this, Converged, ConvergeTimeoutSeconds,
+        TEXT("client: A, C, G, W, C2 all destroyed and only B left among the subject's replicated members")));
+
+    const auto Verdict = FCk_NetAutoTest_Assertion::CreateLambda([this, State, Watch]() -> bool
+    {
+        ck::tests::Log(TEXT("{}"), FString{CaptureSentinel});
+        GLog->Flush();
+
+        const auto NumDestroyRpcLines = Watch->Get_NumDestroyRpcLines();
+        const auto HasSeenSentinel = Watch->Get_HasSeenSentinel();
+        // Before the checks, so a failure message naming the RPC is not counted.
+        Watch->Request_Stop();
+
+        const auto ClientMembersAfter = Get_AliveMembersWithDriver(ck::auto_test::net::Get_ClientWorld(0)).Num();
+
+        auto Passed = Check(this, ClientMembersAfter == NumMembersAfterTeardown && Get_IsAlive(State->Client.OwnerB),
+            ck::Format_UE(TEXT("client: live replicated members went from {} to {}, expected {} (only B)"),
+                State->ClientMembersBefore, ClientMembersAfter, NumMembersAfterTeardown));
+
+        Passed = Check(this, HasSeenSentinel,
+            TEXT("the log capture never saw its own sentinel line, so it was not live for the teardown and its count proves nothing")) && Passed;
+
+        Passed = Check(this, NumDestroyRpcLines == 0,
+            ck::Format_UE(TEXT("host: the teardown logged {} lines naming {} (each an RPC Iris could not create), expected 0"),
+                NumDestroyRpcLines, FString{DestroyRpcFunctionName})) && Passed;
+
+        return Passed;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, Verdict, TEXT("ordinary teardown creates no destroy RPC on the host")));
 
     Add_End(this);
     return true;
