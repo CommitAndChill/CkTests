@@ -11892,6 +11892,18 @@ class ACk_AutoTest_TransformInterpolation_LocationLerps_Actor : ACk_AutoTestRunn
     }
 }
 
+class ACk_AutoTest_TransformInterpolation_RotationOffsetTakesTheShorterArc_Actor : ACk_AutoTestRunner
+{
+    UFUNCTION(BlueprintOverride)
+    TSubclassOf<UCk_EntityScript_UE> Get_TestEntityScriptClass() const
+    {
+        auto Path = FSoftClassPath("/Script/Angelscript.Ck_AutoTest_TransformInterpolation_RotationOffsetTakesTheShorterArc");
+        TSubclassOf<UCk_EntityScript_UE> ResolvedClass;
+        ResolvedClass = Path.TryLoadClass();
+        return ResolvedClass;
+    }
+}
+
 class ACk_AutoTest_Tween_CompletionBehavior_KeepEntity_Actor : ACk_AutoTestRunner
 {
     default _TimeoutSeconds = 4.0f;
