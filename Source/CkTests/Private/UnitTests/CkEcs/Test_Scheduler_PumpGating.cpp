@@ -472,7 +472,173 @@ bool FCkTest_Scheduler_LocalSettle_OnlyExplicitTriggerActivatesReplay::RunTest(c
     TestEqual(TEXT("one local-settle pass consumed one shared pump-budget slot"),
         Fixture.Scheduler->Get_LastFramePumpCount(), 1);
 
+    // The barrier remembers an empty trigger pool. Idle frames must stay idle, and the next trigger must still wake it.
+    FProcessor_LocalSettleTest_Trigger::TickCount = 0;
+    Fixture.Tick();
+    Fixture.Tick();
+    TestEqual(TEXT("idle frames dispatch no trigger"), FProcessor_LocalSettleTest_Trigger::TickCount, 0);
+    TestEqual(TEXT("idle frames run no settle pass"), Fixture.Scheduler->Get_LastFramePumpCount(), 0);
+
+    Producer.Add<ck::FTag_SchedulerLocalSettleTest_Produce>();
+    Fixture.Tick();
+    TestEqual(TEXT("a trigger added after idle frames drains in the settle pass"),
+        FProcessor_LocalSettleTest_Trigger::TickCount, 1);
+    TestEqual(TEXT("it costs one settle pass again"), Fixture.Scheduler->Get_LastFramePumpCount(), 1);
+
     FProcessor_LocalSettleTest_Produce::Target = {};
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// PumpOnMarkerMoveSinceTick: a processor that reads a sticky marker it does not consume is not re-run by the first pump
+// for entities its main pass already visited, and is still pumped when the marker moves after its tick began. The
+// Default-policy twin is the control: today it re-visits.
+
+namespace ck
+{
+    CK_DEFINE_ECS_TAG(FTag_SchedulerPumpTest_StickyRead);
+}
+
+namespace ck_test_scheduler_pump
+{
+    template <ECk_ProcessorPumpPolicy T_Policy>
+    class TProcessor_PumpTest_StickyRead
+        : public ck::TProcessor<TProcessor_PumpTest_StickyRead<T_Policy>, ck::FTag_SchedulerPumpTest_StickyRead>
+    {
+    public:
+        using Super = ck::TProcessor<TProcessor_PumpTest_StickyRead<T_Policy>, ck::FTag_SchedulerPumpTest_StickyRead>;
+        using Super::Super;
+        using TimeType = typename Super::TimeType;
+        using HandleType = typename Super::HandleType;
+        using MarkedDirtyBy = ck::FTag_SchedulerPumpTest_StickyRead;
+        static constexpr auto PumpPolicy = T_Policy;
+
+        static inline int32 VisitCount = 0;
+        static inline bool ArmLateMark = false;
+        static inline FCk_Handle LateTarget;
+
+        static auto
+        Reset() -> void
+        {
+            VisitCount = 0;
+            ArmLateMark = false;
+            LateTarget = {};
+        }
+
+        auto
+        ForEachEntity(
+            TimeType InDeltaT,
+            HandleType InHandle)
+            -> void
+        {
+            ++VisitCount;
+            if (ArmLateMark)
+            {
+                ArmLateMark = false;
+                LateTarget.Add<ck::FTag_SchedulerPumpTest_StickyRead>();
+            }
+        }
+    };
+
+    template <typename T_Processor>
+    struct TStickyReadFixture
+    {
+        ck::FEcsWorld World;
+        TUniquePtr<ck::FProcessorScheduler> Scheduler;
+
+        auto
+        Build() -> bool
+        {
+            const auto TransientHandle = UCk_Utils_EntityLifetime_UE::Get_TransientEntity(World.Get_Registry());
+
+            auto Descriptors = TArray<ck::FProcessorDescriptor>{};
+            Descriptors.Add(ck::BuildDescriptor<T_Processor>(
+                [](const FCk_Registry& InRegistry) -> ck::concepts::FTickableType
+                {
+                    return T_Processor{InRegistry};
+                }));
+
+            auto Builder = ck::FProcessorGraphBuilder{};
+            auto Graph = Builder.Build(Descriptors, World.Get_Registry(), TransientHandle);
+
+            for (auto& Kvp : Graph._Partitions)
+            {
+                if (Kvp.Value._Nodes.Num() > 0)
+                {
+                    Scheduler = MakeUnique<ck::FProcessorScheduler>(MoveTemp(Kvp.Value));
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        auto
+        Tick() -> void
+        { Scheduler->Tick(FCk_Time{1.0f / 60.0f}, World.Get_Registry()); }
+
+        auto
+        CreateEntity() -> FCk_Handle
+        { return UCk_Utils_EntityLifetime_UE::Request_CreateEntity(World.Get_Registry()); }
+    };
+
+    // Marks one entity before the tick and, optionally, a second one from inside the main pass. Returns the visits.
+    template <ECk_ProcessorPumpPolicy T_Policy>
+    auto
+    Run_StickyReadFrame(
+        FAutomationTestBase& InTest,
+        bool InMarkLate)
+        -> int32
+    {
+        using ProcessorType = TProcessor_PumpTest_StickyRead<T_Policy>;
+
+        auto Fixture = TStickyReadFixture<ProcessorType>{};
+        if (NOT InTest.TestTrue(TEXT("fixture built a scheduler"), Fixture.Build()))
+        { return -1; }
+
+        ProcessorType::Reset();
+        auto Early = Fixture.CreateEntity();
+        Early.template Add<ck::FTag_SchedulerPumpTest_StickyRead>();
+        if (InMarkLate)
+        {
+            ProcessorType::LateTarget = Fixture.CreateEntity();
+            ProcessorType::ArmLateMark = true;
+        }
+
+        Fixture.Tick();
+        const auto Visits = ProcessorType::VisitCount;
+        ProcessorType::Reset();
+        return Visits;
+    }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkTest_Scheduler_Pump_MarkerMoveSinceTickSkipsRepump,
+    "CkTests.UnitTests.CkEcs.Scheduler.Pump_MarkerMoveSinceTickSkipsRepump",
+    ck_test_scheduler_pump::kSchedulerPumpTestFlags)
+
+bool FCkTest_Scheduler_Pump_MarkerMoveSinceTickSkipsRepump::RunTest(const FString& Parameters)
+{
+    using namespace ck_test_scheduler_pump;
+
+    if (NOT UCk_Utils_Ecs_Settings_UE::Get_EnableDirtyMarkerPumpShortCircuit())
+    {
+        AddInfo(TEXT("EnableDirtyMarkerPumpShortCircuit is disabled - the policy is inert by design; skipped"));
+        return true;
+    }
+
+    TestEqual(TEXT("control: a Default-policy sticky reader is re-visited by the first pump"),
+        Run_StickyReadFrame<ECk_ProcessorPumpPolicy::Default>(*this, false), 2);
+
+    TestEqual(TEXT("PumpOnMarkerMoveSinceTick: an entity marked before the tick is visited once"),
+        Run_StickyReadFrame<ECk_ProcessorPumpPolicy::PumpOnMarkerMoveSinceTick>(*this, false), 1);
+
+    // The late mark lands after the main tick began, so the pump runs and visits both marked entities.
+    TestEqual(TEXT("PumpOnMarkerMoveSinceTick: a marker moved during the tick still pumps"),
+        Run_StickyReadFrame<ECk_ProcessorPumpPolicy::PumpOnMarkerMoveSinceTick>(*this, true), 3);
+
+    TestEqual(TEXT("control: Default policy with a late mark visits the same"),
+        Run_StickyReadFrame<ECk_ProcessorPumpPolicy::Default>(*this, true), 3);
+
     return true;
 }
 

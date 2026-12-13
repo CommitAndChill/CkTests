@@ -131,9 +131,18 @@ namespace ck_tests_aggro_debugger_authored_pie
 
     auto Click(FSlateApplication& InSlate, const TSharedRef<SWidget>& InWidget) -> bool
     {
-        const FGeometry Geometry = InWidget->GetCachedGeometry();
         const TSharedPtr<SWindow> Window = InSlate.FindWidgetWindow(InWidget);
-        if (!Window.IsValid() || !Window->GetNativeWindow().IsValid() || Geometry.GetLocalSize().IsNearlyZero()) { return false; }
+        if (!Window.IsValid() || !Window->GetNativeWindow().IsValid()) { return false; }
+        // The PIE window opens on top of the panel's window, so a click at the panel's position would hit PIE.
+        // Offscreen windows use FGenericWindow, whose native BringToFront cannot emit activation.
+        if (InSlate.IsRenderingOffScreen())
+        { InSlate.ProcessWindowActivatedEvent(FWindowActivateEvent(FWindowActivateEvent::EA_Activate, Window.ToSharedRef())); }
+        else
+        { Window->BringToFront(true); }
+        Tick(InSlate);
+
+        const FGeometry Geometry = InWidget->GetCachedGeometry();
+        if (Geometry.GetLocalSize().IsNearlyZero()) { return false; }
         const FVector2D Position = Geometry.LocalToAbsolute(Geometry.GetLocalSize() * 0.5f);
         const TSet<FKey> NoButtons;
         const TSet<FKey> LeftDown{EKeys::LeftMouseButton};

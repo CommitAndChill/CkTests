@@ -30,6 +30,7 @@ asset Asset_AnimCollection_Demo of UCk_IskmAnimCollection_Data
 {
     _Skeleton = assets::load::SK_Mannequin();
     _DefaultMesh = assets::load::SKM_Manny_Simple();
+    _BakedSockets.Add(n"head");
 
     // SequenceDef has no CK_DEFINE_CONSTRUCTORS - populate via local then Add.
     FCk_IskmAnimCollection_SequenceDef IdleDef;

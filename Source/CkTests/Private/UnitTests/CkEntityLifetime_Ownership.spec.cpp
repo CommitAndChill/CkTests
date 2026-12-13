@@ -425,6 +425,8 @@ auto
             UCk_Utils_Net_UE::Get_EntityNetMode(Child), ECk_Net_NetModeType::Unknown);
         TestFalse(TEXT("malformed, stale-owner or cyclic chain grants no authority"),
             UCk_Utils_Net_UE::Get_HasAuthority(Child));
+        TestTrue(TEXT("malformed, stale-owner or cyclic chain resolves no world"),
+            UCk_Utils_EntityLifetime_UE::Get_WorldForEntity(Child) == nullptr);
         TestTrue(TEXT("rejection never rewrites the malformed forward edge"),
             Owner.Get<ck::FFragment_LifetimeOwner>().Get_Entity() == RejectedOwner);
         TestTrue(TEXT("rejection never rewrites a child edge"),

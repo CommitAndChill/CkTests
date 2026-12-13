@@ -138,7 +138,7 @@ namespace ck_test_snapshot_inspection
 
     // ----------------------------------------------------------------------------------------------------------------
 
-    // Save-mode blob writer, symmetric with ck::snapshot::SerializeInstancedStruct: the trailing uint32 stream carries
+    // Save-mode blob writer, symmetric with the capture's Serialize_OwnedStruct: the trailing uint32 stream carries
     // one raw saved id per non-Transient handle field, in WalkHandles positional order.
     inline auto
         SerializeBlob_Save(

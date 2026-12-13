@@ -35,7 +35,7 @@
 
 namespace ck_test_dynfrag_roundtrip
 {
-    // Save-mode serialize (mirrors ck::snapshot::SerializeInstancedStruct): tagged props via the object proxy, then
+    // Save-mode serialize (mirrors the capture's Serialize_OwnedStruct): tagged props via the object proxy, then
     // RemapHandles writes each handle's RAW saved id -- including handles nested in the payload's FInstancedStructs
     // now that the HandleWalk recurses into them (5B.0).
     auto SerializeBlob_Save(const FInstancedStruct& InStruct) -> TArray<uint8>

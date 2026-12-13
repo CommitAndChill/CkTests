@@ -79,6 +79,9 @@ class UCk_AutoTest_PathNetworkFollower_RouteBudgetIsPerFrame : UCk_AutoTest_Base
 
         _Network = utils_path_network::Add(LocalHandle, FCk_PathNetwork_Spec(Ribbons));
 
+        // The count budget is the subject; a host's time budget could end a frame's allowance early.
+        Set_CVarForTest(n"ck.PathNetwork.RouteTimeBudgetMsOverride", "0");
+
         _Budget = utils_path_network_settings::Get_MaxRouteQueriesPerFrame();
 
         Assert_True(_Budget > 0,

@@ -55,7 +55,7 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_Test_V3_SaveTransientDescendantLabel, "Test.V3
 namespace ck_test_snapshot_v3
 {
     // Deserialize a v3 param/payload blob back to an FInstancedStruct: symmetric with
-    // ck::snapshot::SerializeInstancedStruct (proxy archive + a default FSnapshotContext, which on a reader with no
+    // the capture's Serialize_OwnedStruct (proxy archive + a default FSnapshotContext, which on a reader with no
     // continuous-loader reads each handle's RAW saved id back — no remap, which is what the capture wrote).
     auto DeserializeBlob(const TArray<uint8>& InBytes) -> FInstancedStruct
     {
@@ -423,7 +423,7 @@ bool
 
 namespace ck_test_snapshot_v3
 {
-    // Save-mode serialize (mirrors ck::snapshot::SerializeInstancedStruct): raw handle ids written.
+    // Save-mode serialize (mirrors the capture's Serialize_OwnedStruct): raw handle ids written.
     auto SerializeBlob_Save(const FInstancedStruct& InStruct) -> TArray<uint8>
     {
         auto Blob = TArray<uint8>{};
