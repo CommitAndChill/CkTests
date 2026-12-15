@@ -1,21 +1,18 @@
 // Language=angelscript
 
 //============================================================================
-// CK DYNAMIC - NET AUTOMATION TEST: CHANNEL-OWNED SUBORDINATE NEGATIVE CONTROL
+// CK DYNAMIC - NET AUTOMATION TEST: A TARGET DESTROYED BEFORE THE SEND CROSSES AS NULL
 //============================================================================
 //
 // Same as DriverCarrierOnNotify EXCEPT B is spawned under the ActorRelay CHANNEL entity
-// instead of under the (actor-bridged) subject/driver. The production StoreDriver comment
-// states this is the broken shape:
+// instead of under the (actor-bridged) subject. The channel's relay actor is replicated and
+// bridged, so B gets a replication driver on it (asserted on the server) and a channel-owned
+// handle can cross the wire (the StoreDriver's channel-owned carriers do).
 //
-//   "Spawn UNDER THE DRIVER (not the ActorRelay channel) ... required for the replicated
-//    carrier handle to net-translate to clients. (The channel's relay actor is server-only,
-//    so channel-owned entities get HasOwningActorInChain=false on clients and their
-//    replicated fragments never cross the wire.)"
-//
-// This negative control requires the carrier notification to arrive, but its channel-owned
-// handle must remain unresolved on the client. DriverCarrierOnNotify is the positive
-// control: spawning B under the actor-bridged driver makes the handle resolve at notify time.
+// What this row actually exercises: the server leg finishes in the frame it fills the carrier,
+// and Track_ForCleanup destroys B at finish, so by the time Iris quantizes the carrier B is being
+// destroyed and the host sends a null reference. The client must see the carrier notification
+// with an invalid handle. The late-arriving-target case is DriverCarrierLateTargetResolves.
 //
 // Surface: Ck.Dynamic.Net.AS_DynamicFragment_DriverCarrierChannelOwned
 //============================================================================
@@ -87,6 +84,9 @@ class UCk_AutoTest_Net_DynamicFragment_DriverCarrierChannelOwned : UCk_AutoTest_
         if (ck::Is_NOT_Valid(BHandle))
         { FinishFailure("spawned subordinate B did not resolve to FCk_Handle_TESTONLY_Subordinate on the server"); return; }
 
+        Assert_True(utils_entity_replication_driver::Has(FCk_Handle(BHandle)),
+            "a channel-owned B gets a replication driver on the relay actor");
+
         auto& Carrier = Subject.AddOrGet_Fragment(FCk_Fragment_TESTONLY_DriverCarrier);
         Carrier.Handle = BHandle;
         Subject.Request_MarkReplicationDirty(FCk_Fragment_TESTONLY_DriverCarrier);
@@ -105,7 +105,7 @@ class UCk_AutoTest_Net_DynamicFragment_DriverCarrierChannelOwned : UCk_AutoTest_
 
         const auto& Carrier = Subject.Get_Fragment(FCk_Fragment_TESTONLY_DriverCarrier);
         Assert_True(Carrier.Handle.IsValid() == false,
-            "a server-only channel owner cannot make its subordinate handle resolve on the client");
+            "B is destroyed in the frame the carrier is filled, so the host sends a null reference and the client handle stays invalid");
 
         FinishSuccess();
     }
