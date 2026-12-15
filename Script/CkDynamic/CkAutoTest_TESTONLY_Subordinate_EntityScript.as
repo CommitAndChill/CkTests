@@ -10,9 +10,9 @@
 // DoConstruct (which runs on BOTH worlds via the entity-script replication path) so that
 // FCk_Handle_TESTONLY_Subordinate validates on the client.
 //
-// Spawned by the test UNDER the (actor-bridged) subject so it inherits an owning-actor
-// chain - required for its handle to net-translate through the driver's replicated carrier
-// (the production StoreDriver spawns subordinates under the driver for exactly this reason).
+// Spawned under an actor-bridged entity (the subject, the ActorRelay channel, or the late-relevant
+// root), which gives it a replication driver on that entity's root actor - required for its
+// handle to net-translate through a replicated carrier.
 //============================================================================
 
 class UBb_AutoTest_TESTONLY_Subordinate_EntityScript : UCk_GenericEntityScript_UE

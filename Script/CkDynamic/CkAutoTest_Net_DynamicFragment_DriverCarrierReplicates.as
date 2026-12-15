@@ -16,9 +16,9 @@
 //   3. B replicates INDEPENDENTLY of A's carrier (the cross-driver ordering race the
 //      production comments call the "blank-client bug").
 //
-// B is spawned UNDER the (actor-bridged) subject so it inherits an owning-actor chain
-// production spawns subordinates under the driver for exactly this reason (channel-owned
-// entities get HasOwningActorInChain=false on clients and never net-translate).
+// B is spawned UNDER the (actor-bridged) subject so its replication driver lives on the same
+// root actor as the carrier. A B whose driver lives on another root actor is
+// DriverCarrierLateTargetResolves.
 //
 // Client asserts: OnRepNotify fires AND the carried dynamic handle resolves (validated
 // IsValid(), i.e. B replicated + its feature composed + the handle net-translated).
