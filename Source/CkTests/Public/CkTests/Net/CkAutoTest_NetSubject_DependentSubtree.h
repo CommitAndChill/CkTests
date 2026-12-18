@@ -11,21 +11,20 @@
 
 // --------------------------------------------------------------------------------------------------------------------
 //
-// Forcing subject for the dead `_PendingChildEntityConstructions` queue repro
+// Forcing subject for the `_PendingChildEntityConstructions` park repro
 // (Ck.EntityReplicationDriver.Net.DependentChildSubtreeConstructs).
 //
-// The bug: `UCk_Fragment_EntityReplicationDriver_Rep::OnRep_ReplicationData_EntityScript` parks a
-// child driver into `_PendingChildEntityConstructions` when its owning entity isn't constructed yet
-// on the client — but nothing ever drains that array, so a child whose OnRep is processed before its
-// parent is ready strands forever, and the parent's `Get_IsReplicationCompleteAllDependents` never
-// becomes true.
+// The risk: `UCk_Fragment_EntityReplicationDriver_Rep::OnRep_ReplicationData_EntityScript` parks a
+// child driver into `_PendingChildEntityConstructions` when its owning driver has not committed yet
+// on the client, and the owner's own notify resumes it. A child stranded there (an owner that never
+// commits, or a missed resume) keeps the parent's `Get_IsReplicationCompleteAllDependents` false.
 //
 // This subject maximises the chance of hitting that ordering race: a single replicated WithActor
 // PARENT entity-script that, during its own Construct (while it still carries FTag_EntityJustCreated),
 // spawns a *wide* fan of replicated DEPENDENT CHILD entity-scripts. Each child becomes a dependent
 // replication driver of the parent (Request_Replicate sees the parent's just-created tag and sets
 // _IsOwningEntityDriverDependentOnThis = true). On the client, all those child drivers race the
-// parent's construction — exactly the window the dead queue mishandles.
+// parent's construction — exactly the window the park list must handle.
 //
 // --------------------------------------------------------------------------------------------------------------------
 

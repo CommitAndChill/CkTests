@@ -1,11 +1,11 @@
 // Regression test: a wide BURST of independent replicated Actors all fully construct on the client.
 //
-// Background (2026-06 investigation). A child driver only parks when its OWNER driver's _AssociatedEntity
-// is invalid. On the client a driver's _AssociatedEntity is set exactly once, in its constructor, and
-// only if GetWorld() is valid there — it never recovers. So the park branch (and the never-drained
-// _PendingChild* queues) are only reachable/fatal if a driver's constructor can run on a client with NO
-// valid world. That root condition was never observed across same-actor + cross-actor burst stress, and
-// the ctor now logs a loud warning if it ever happens.
+// Background (2026-06 investigation). A child driver parks for good only when its OWNER driver's
+// _AssociatedEntity is invalid (a child of an owner that has not committed yet is resumed when it does).
+// On the client a driver's _AssociatedEntity is set exactly once, in its constructor, and only if
+// GetWorld() is valid there — it never recovers. So the terminal park is only reachable if a driver's
+// constructor can run on a client with NO valid world. That root condition was never observed across
+// same-actor + cross-actor burst stress, and the ctor now logs a loud warning if it ever happens.
 //
 // This test is the cross-actor burst guard: it spawns many independent replicated WithActor subjects in
 // a single frame (each a separate Actor with its own EntityReplicationDriver subobject, so the client
