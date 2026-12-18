@@ -41,6 +41,7 @@ namespace ck_repdriver_owner_commit_order
     inline constexpr auto NeverCommitsWallTimeoutSeconds = 90.0;
 
     const auto StillWaitingReport = TEXT("still waiting for its owner driver to commit");
+    const auto OwnerWaitLine = TEXT("waits for its owner driver to commit");
 
     const auto Notify_Generic = TEXT("OnRep_ReplicationData");
     const auto Notify_EntityScript = TEXT("OnRep_ReplicationData_EntityScript");
@@ -64,13 +65,25 @@ namespace ck_repdriver_owner_commit_order
         FCk_Handle ChildOwnerAfterPublish;
 
         double WorldSecondsAtChildNotify = -1.0;
+
+        bool ChildCommittedAfterFirstOwnerCommits = false;
+        TArray<FString> WaitLinesAfterFirstOwnerCommits;
+        bool ChildAwaitsOwnerCommitAfterUnresolve = false;
     };
 
     // ----------------------------------------------------------------------------------------------------------------
 
-    class FReportWatch final : public FOutputDevice
+    class FLineWatch final : public FOutputDevice
     {
     public:
+        FLineWatch(
+            const TCHAR* InNeedle,
+            ELogVerbosity::Type InLeastSevere)
+            : _Needle(InNeedle)
+            , _LeastSevere(InLeastSevere)
+        {
+        }
+
         auto Reset() -> void
         {
             FScopeLock Lock{&_Guard};
@@ -88,11 +101,11 @@ namespace ck_repdriver_owner_commit_order
     protected:
         virtual void Serialize(const TCHAR* InText, ELogVerbosity::Type InVerbosity, const FName& InCategory) override
         {
-            if ((InVerbosity & ELogVerbosity::VerbosityMask) > ELogVerbosity::Warning)
+            if ((InVerbosity & ELogVerbosity::VerbosityMask) > _LeastSevere)
             { return; }
 
             const auto Text = FString{InText};
-            if (NOT Text.Contains(StillWaitingReport))
+            if (NOT Text.Contains(_Needle))
             { return; }
 
             FScopeLock Lock{&_Guard};
@@ -100,16 +113,36 @@ namespace ck_repdriver_owner_commit_order
         }
 
     private:
+        FString _Needle;
+        ELogVerbosity::Type _LeastSevere;
         FCriticalSection _Guard;
         TArray<FString> _Lines;
     };
 
     auto
         Get_ReportWatch()
-        -> FReportWatch&
+        -> FLineWatch&
     {
-        static FReportWatch Watch;
+        static FLineWatch Watch{StillWaitingReport, ELogVerbosity::Warning};
         return Watch;
+    }
+
+    auto
+        Get_WaitWatch()
+        -> FLineWatch&
+    {
+        static FLineWatch Watch{OwnerWaitLine, ELogVerbosity::VeryVerbose};
+        return Watch;
+    }
+
+    auto
+        Get_LinesNaming(
+            const TArray<FString>& InLines,
+            const TCHAR* InName)
+        -> TArray<FString>
+    {
+        const auto Tag = ck::Format_UE(TEXT("[{}]"), FString{InName});
+        return InLines.FilterByPredicate([&Tag](const FString& InLine) { return InLine.Contains(Tag); });
     }
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -384,10 +417,12 @@ namespace ck_repdriver_owner_commit_order
         FAutomationTestBase::bSuppressLogErrors = true;
         FAutomationTestBase::bSuppressLogWarnings = true;
 
-        auto& Watch = Get_ReportWatch();
-        GLog->RemoveOutputDevice(&Watch);
-        Watch.Reset();
-        GLog->AddOutputDevice(&Watch);
+        for (auto* Watch : {&Get_ReportWatch(), &Get_WaitWatch()})
+        {
+            GLog->RemoveOutputDevice(Watch);
+            Watch->Reset();
+            GLog->AddOutputDevice(Watch);
+        }
 
         ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(NumPIEClients, FString{TEXT("/Engine/Maps/Entry")}));
         ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(NumPIEClients, PIEReadyTimeoutSeconds));
@@ -414,6 +449,7 @@ namespace ck_repdriver_owner_commit_order
         const auto Restore = FCk_NetAutoTest_Assertion::CreateLambda([]() -> bool
         {
             GLog->RemoveOutputDevice(&Get_ReportWatch());
+            GLog->RemoveOutputDevice(&Get_WaitWatch());
             FAutomationTestBase::bSuppressLogErrors = false;
             FAutomationTestBase::bSuppressLogWarnings = false;
             return true;
@@ -796,6 +832,223 @@ bool FCkEntityReplicationDriverNet_ChildOfOwnerThatNeverCommits_ReportsOnce::Run
     });
     ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, Verdict,
         TEXT("a child whose owner never commits keeps waiting and reports it once")));
+
+    Add_End(this, State);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkEntityReplicationDriverNet_ParkedChildRetargetedToAnotherOwner_IsNotResumedByTheFirst,
+    "Ck.EntityReplicationDriver.Net.ParkedChildRetargetedToAnotherOwner_IsNotResumedByTheFirst",
+    ck_repdriver_owner_commit_order::TestFlags)
+
+bool FCkEntityReplicationDriverNet_ParkedChildRetargetedToAnotherOwner_IsNotResumedByTheFirst::RunTest(const FString& Parameters)
+{
+    using namespace ck_repdriver_owner_commit_order;
+
+    const auto ChildName = TEXT("ReplicaRetarget_Child");
+    const auto OwnerAName = TEXT("ReplicaRetarget_OwnerA");
+    const auto OwnerBName = TEXT("ReplicaRetarget_OwnerB");
+
+    const auto State = MakeShared<FState>();
+
+    Add_Start();
+
+    const auto Act = FCk_NetAutoTest_ServerAction::CreateLambda([this, State, ChildName, OwnerAName, OwnerBName](UWorld* InClient) -> void
+    {
+        State->Client = InClient;
+
+        auto* Outer = Request_SpawnOuter(this, InClient);
+        if (Outer == nullptr)
+        { return; }
+
+        auto* OwnerA = Request_CreateDriver(this, Outer, OwnerAName);
+        auto* OwnerB = Request_CreateDriver(this, Outer, OwnerBName);
+        auto* Child = Request_CreateDriver(this, Outer, ChildName);
+        if (OwnerA == nullptr || OwnerB == nullptr || Child == nullptr)
+        { return; }
+
+        State->OwnerA.Reset(OwnerA);
+        State->OwnerB.Reset(OwnerB);
+        State->Child.Reset(Child);
+
+        Request_PublishGeneric(this, OwnerA, OwnerA);
+        Request_PublishGeneric(this, OwnerB, OwnerB);
+        Request_PublishGeneric(this, Child, OwnerA);
+
+        State->EnsuresAtStart = Get_LifetimeOwnerEnsureCount();
+
+        Request_Notify(this, Child, Notify_Generic);
+
+        auto* Data = Get_Data<FCk_EntityReplicationDriver_ReplicationData>(this, Child, TEXT("_ReplicationData"));
+        if (Data == nullptr)
+        { return; }
+
+        Data->Set_OwningEntityDriver(OwnerB);
+        Request_Notify(this, Child, Notify_Generic);
+
+        Request_Notify(this, OwnerA, Notify_Generic);
+
+        State->ChildCommittedAfterFirstOwnerCommits = Child->Get_HasPublishedReplicationData();
+        State->WaitLinesAfterFirstOwnerCommits = Get_LinesNaming(Get_WaitWatch().Get_Lines(), ChildName);
+        State->EnsuresAfterChildNotify = Get_LifetimeOwnerEnsureCount();
+
+        Request_Notify(this, OwnerB, Notify_Generic);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnClient(0, Act));
+
+    const auto Followed = FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool
+    {
+        return Get_IsCommitted(State->OwnerB) && Get_IsCommitted(State->Child) && ck::IsValid(Get_Entity(State->OwnerB))
+            && Get_Owner(Get_Entity(State->Child)) == Get_Entity(State->OwnerB);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this, Followed, ConvergeTimeoutSeconds,
+        TEXT("client: the child constructs under owner B once B commits")));
+
+    const auto Verdict = FCk_NetAutoTest_Assertion::CreateLambda([this, State, OwnerAName, OwnerBName]() -> bool
+    {
+        const auto& Lines = State->WaitLinesAfterFirstOwnerCommits;
+        const auto NamingA = Get_LinesNaming(Lines, OwnerAName).Num();
+        const auto NamingB = Get_LinesNaming(Lines, OwnerBName).Num();
+
+        auto Passed = Check(this, Lines.Num() == 2 && NamingA == 1 && NamingB == 1,
+            ck::Format_UE(TEXT("client: after owner A commits the child should have logged exactly two wait lines, one for A and "
+                "one for B; seen {} ({} naming A, {} naming B): [{}]"), Lines.Num(), NamingA, NamingB, FString::Join(Lines, TEXT(" | "))));
+
+        Passed = Check(this, NOT State->ChildCommittedAfterFirstOwnerCommits,
+            TEXT("client: after owner A commits, the child retargeted to uncommitted owner B should still wait; it committed")) && Passed;
+
+        Passed = Check(this, State->EnsuresAfterChildNotify == State->EnsuresAtStart,
+            ck::Format_UE(TEXT("client: no LifetimeOwner ensure may fire before owner B commits; {}"),
+                Describe_Ensures(*State, State->EnsuresAfterChildNotify))) && Passed;
+
+        const auto ChildEntity = Get_Entity(State->Child);
+        const auto ChildOwnerNow = Get_Owner(ChildEntity);
+
+        Passed = Check(this, Get_IsCommitted(State->Child) && ck::IsValid(ChildOwnerNow) && ChildOwnerNow == Get_Entity(State->OwnerB),
+            ck::Format_UE(TEXT("client: once B commits the child should be committed under owner B; child {}, lifetime owner {}"),
+                Describe_Driver(State->Child), Describe_Entity(*State, ChildOwnerNow))) && Passed;
+
+        Passed = Check(this, ck::IsValid(ChildEntity) && UCk_Utils_ContextOwner_UE::Has(ChildEntity),
+            ck::Format_UE(TEXT("client: the child should have a ContextOwner; Has = {}"),
+                ck::IsValid(ChildEntity) && UCk_Utils_ContextOwner_UE::Has(ChildEntity))) && Passed;
+
+        const auto Ensures = Get_LifetimeOwnerEnsureCount();
+        Passed = Check(this, Ensures == State->EnsuresAtStart,
+            ck::Format_UE(TEXT("client: no LifetimeOwner ensure may fire at any point of the row; {}"),
+                Describe_Ensures(*State, Ensures))) && Passed;
+
+        return Passed;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, Verdict,
+        TEXT("a parked child retargeted to another owner is resumed only by the owner it waits on")));
+
+    Add_End(this, State);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkEntityReplicationDriverNet_ParkedChildWhoseOwnerBecomesUnresolved_IsNotReportedAsWaitingOnIt,
+    "Ck.EntityReplicationDriver.Net.ParkedChildWhoseOwnerBecomesUnresolved_IsNotReportedAsWaitingOnIt",
+    ck_repdriver_owner_commit_order::TestFlags)
+
+bool FCkEntityReplicationDriverNet_ParkedChildWhoseOwnerBecomesUnresolved_IsNotReportedAsWaitingOnIt::RunTest(const FString& Parameters)
+{
+    using namespace ck_repdriver_owner_commit_order;
+
+    const auto ChildName = TEXT("ReplicaUnresolved_Child");
+
+    const auto State = MakeShared<FState>();
+
+    Add_Start();
+
+    const auto Act = FCk_NetAutoTest_ServerAction::CreateLambda([this, State, ChildName](UWorld* InClient) -> void
+    {
+        State->Client = InClient;
+
+        auto* Outer = Request_SpawnOuter(this, InClient);
+        if (Outer == nullptr)
+        { return; }
+
+        auto* Owner = Request_CreateDriver(this, Outer, TEXT("ReplicaUnresolved_OwnerA"));
+        auto* Child = Request_CreateDriver(this, Outer, ChildName);
+        if (Owner == nullptr || Child == nullptr)
+        { return; }
+
+        State->OwnerA.Reset(Owner);
+        State->Child.Reset(Child);
+
+        Request_PublishGeneric(this, Child, Owner);
+
+        State->EnsuresAtStart = Get_LifetimeOwnerEnsureCount();
+
+        Request_Notify(this, Child, Notify_Generic);
+
+        auto* Data = Get_Data<FCk_EntityReplicationDriver_ReplicationData>(this, Child, TEXT("_ReplicationData"));
+        if (Data == nullptr)
+        { return; }
+
+        Data->Set_OwningEntityDriver(static_cast<FDriver*>(nullptr));
+        Request_Notify(this, Child, Notify_Generic);
+
+        const auto ChildEntity = Child->Get_AssociatedEntity();
+
+        State->ChildCommittedAfterOwnNotify = Child->Get_HasPublishedReplicationData();
+        State->ChildOwnerAfterOwnNotify = Get_Owner(ChildEntity);
+        State->ChildAwaitsOwnerCommitAfterUnresolve = ck::IsValid(ChildEntity)
+            && ChildEntity.Has<ck::FFragment_EntityReplicationDriver_AwaitingOwnerCommit>();
+        State->EnsuresAfterChildNotify = Get_LifetimeOwnerEnsureCount();
+        State->WorldSecondsAtChildNotify = InClient->GetTimeSeconds();
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnClient(0, Act));
+
+    const auto WorldTimePassed = FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool
+    {
+        const auto* Client = State->Client.Get();
+        return Client == nullptr || State->WorldSecondsAtChildNotify < 0.0
+            || Client->GetTimeSeconds() - State->WorldSecondsAtChildNotify >= NeverCommitsWorldSeconds;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this, WorldTimePassed, NeverCommitsWallTimeoutSeconds,
+        TEXT("client: 15 s of world time passed since the child's owner became unresolved")));
+
+    const auto Verdict = FCk_NetAutoTest_Assertion::CreateLambda([this, State, ChildName]() -> bool
+    {
+        const auto* Client = State->Client.Get();
+        const auto Waited = Client != nullptr && State->WorldSecondsAtChildNotify >= 0.0
+            ? Client->GetTimeSeconds() - State->WorldSecondsAtChildNotify
+            : -1.0;
+        const auto Reports = Get_LinesNaming(Get_ReportWatch().Get_Lines(), ChildName);
+        const auto ChildEntity = Get_Entity(State->Child);
+        const auto AwaitsNow = ck::IsValid(ChildEntity) && ChildEntity.Has<ck::FFragment_EntityReplicationDriver_AwaitingOwnerCommit>();
+
+        auto Passed = Check_ChildWaitedForOwner(this, *State);
+
+        Passed = Check(this, Reports.IsEmpty(),
+            ck::Format_UE(TEXT("client: a child whose owner became unresolved should not be reported as waiting on its old "
+                "owner; {} Warning(s) containing [{}] within {} s of world time: [{}]"),
+                Reports.Num(), FString{StillWaitingReport}, Waited, FString::Join(Reports, TEXT(" | ")))) && Passed;
+
+        Passed = Check(this, NOT State->ChildAwaitsOwnerCommitAfterUnresolve && NOT AwaitsNow,
+            ck::Format_UE(TEXT("client: the child's entity should drop its owner-commit wait once its owner is unresolved; "
+                "has it after the notify = {}, after {} s = {}"), State->ChildAwaitsOwnerCommitAfterUnresolve, Waited, AwaitsNow)) && Passed;
+
+        Passed = Check(this, NOT Get_IsCommitted(State->Child),
+            ck::Format_UE(TEXT("client: with no resolved owner the child should still be waiting; child {}"),
+                Describe_Driver(State->Child))) && Passed;
+
+        const auto Ensures = Get_LifetimeOwnerEnsureCount();
+        Passed = Check(this, Ensures == State->EnsuresAtStart,
+            ck::Format_UE(TEXT("client: no LifetimeOwner ensure may fire while the child waits; {}"),
+                Describe_Ensures(*State, Ensures))) && Passed;
+
+        return Passed;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, Verdict,
+        TEXT("a parked child whose owner becomes unresolved is not reported as waiting on it")));
 
     Add_End(this, State);
     return true;
