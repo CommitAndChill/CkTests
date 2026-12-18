@@ -21,6 +21,7 @@
 namespace constants_replicated_pose_test
 {
     const FName k_Tag = n"TAG_CkTestReplicatedPose";
+    const float32 k_SmoothSeconds = 0.2f;
 }
 
 //--------------------------------------------------------------------------------------------------------------------------
@@ -81,6 +82,10 @@ struct FCk_TESTONLY_ReplicatedPose_MoverParams
     UPROPERTY()
     FVector InitialLocation = FVector::ZeroVector;
 
+    // A machine without authority adds TransformInterpolation, so every replicated pose after the first is eased.
+    UPROPERTY()
+    bool Interpolates = false;
+
     FCk_TESTONLY_ReplicatedPose_MoverParams() {}
 
     FCk_TESTONLY_ReplicatedPose_MoverParams(int32 InId, ECk_Transform_ReplicatedPosePolicy InPolicy, ECk_TESTONLY_ReplicatedPose_ConstructAttach InConstructAttach, FVector InInitialLocation)
@@ -111,6 +116,9 @@ class UCk_TESTONLY_ReplicatedPose_Mover_EntityScript : UCk_GenericEntityScript_U
     UPROPERTY(ExposeOnSpawn)
     FVector InitialLocation = FVector::ZeroVector;
 
+    UPROPERTY(ExposeOnSpawn)
+    bool Interpolates = false;
+
     UFUNCTION(BlueprintOverride)
     ECk_EntityScript_ConstructionFlow DoConstruct(FCk_Handle& InHandle)
     {
@@ -124,6 +132,14 @@ class UCk_TESTONLY_ReplicatedPose_Mover_EntityScript : UCk_GenericEntityScript_U
         const auto Start = HasAuthority ? InitialLocation : FVector::ZeroVector;
         auto Mover = utils_transform::Add(InHandle, FTransform(Start), ECk_Replication::Replicates);
         utils_transform::Request_SetReplicatedPosePolicy(Mover, Policy);
+
+        if (Interpolates && HasAuthority == false)
+        {
+            auto Settings = FCk_Transform_Interpolation_Settings();
+            Settings.Set_SmoothLocationTime(FCk_Time(constants_replicated_pose_test::k_SmoothSeconds));
+            Settings.Set_SmoothRotationTime(FCk_Time(constants_replicated_pose_test::k_SmoothSeconds));
+            utils_transform_interpolation::Add(InHandle, Settings);
+        }
 
         if (ConstructAttach == ECk_TESTONLY_ReplicatedPose_ConstructAttach::WithoutAuthority && HasAuthority == false)
         {
