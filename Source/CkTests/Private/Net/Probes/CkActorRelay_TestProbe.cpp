@@ -12,6 +12,7 @@ namespace ck_actorrelay_testprobe_storage
     static TMap<TWeakObjectPtr<UWorld>, int32> sg_ServerReceiveCount_ByWorld;
     static TMap<TWeakObjectPtr<UWorld>, int32> sg_LastMulticastValue_ByWorld;
     static TMap<TWeakObjectPtr<UWorld>, int32> sg_LastServerValue_ByWorld;
+    static TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<AActor>> sg_LastServerOwner_ByWorld;
 }
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -44,6 +45,7 @@ auto
     auto& Count = ck_actorrelay_testprobe_storage::sg_ServerReceiveCount_ByWorld.FindOrAdd(World, 0);
     ++Count;
     ck_actorrelay_testprobe_storage::sg_LastServerValue_ByWorld.FindOrAdd(World, 0) = InValue;
+    ck_actorrelay_testprobe_storage::sg_LastServerOwner_ByWorld.FindOrAdd(World) = GetOwner();
 }
 
 auto
@@ -92,9 +94,21 @@ auto
 
 auto
     ACk_ActorRelay_TestProbe_UE::
+    Get_LastServerOwner(
+        UWorld* InServerWorld)
+    -> AActor*
+{
+    if (const auto* Found = ck_actorrelay_testprobe_storage::sg_LastServerOwner_ByWorld.Find(InServerWorld))
+    { return Found->Get(); }
+    return nullptr;
+}
+
+auto
+    ACk_ActorRelay_TestProbe_UE::
     Reset_Counters()
     -> void
 {
+    ck_actorrelay_testprobe_storage::sg_LastServerOwner_ByWorld.Reset();
     ck_actorrelay_testprobe_storage::sg_MulticastReceiveCount_ByWorld.Reset();
     ck_actorrelay_testprobe_storage::sg_ServerReceiveCount_ByWorld.Reset();
     ck_actorrelay_testprobe_storage::sg_LastMulticastValue_ByWorld.Reset();

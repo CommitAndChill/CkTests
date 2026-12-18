@@ -51,6 +51,9 @@ public:
     Get_LastServerValue(UWorld* InServerWorld) -> int32;
 
     static auto
+    Get_LastServerOwner(UWorld* InServerWorld) -> AActor*;
+
+    static auto
     Reset_Counters() -> void;
 };
 
