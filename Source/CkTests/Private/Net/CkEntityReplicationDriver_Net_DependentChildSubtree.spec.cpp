@@ -4,13 +4,15 @@
 // DEPENDENT CHILD entity-scripts (see ACk_AutoTest_NetSubject_DependentSubtree_UE). On a 2-PIE
 // listen-server we assert the whole subtree reports replication-complete on the CLIENT.
 //
-// Context: this exercises the EntityReplicationDriver dependent-subtree path that the (never-drained)
-// `_PendingChildEntityConstructions` park branch belongs to. A 2026-06 investigation established that
-// the park branch is unreachable for this same-actor topology — all child drivers are subobjects on the
-// parent's Actor, so the parent's associated entity is always valid before any child OnReps — and that a
-// child can only park if its owner driver is constructed without a UWorld (which now logs a loud
-// warning). This test is the positive guard: the wide subtree must replicate cleanly, and because the
-// AutoTest harness escalates warnings, any owner-no-world / park condition would also fail it.
+// Context: this exercises the EntityReplicationDriver dependent-subtree path that the
+// `_PendingChildEntityConstructions` park list belongs to. A child parks on an owner driver that has not
+// committed yet and is resumed by that owner's own notify (OwnerCommitOrder spec). A 2026-06 investigation
+// established that the terminal branch, an owner with no associated entity, is unreachable for this
+// same-actor topology — all child drivers are subobjects on the parent's Actor, so the parent's associated
+// entity is always valid before any child OnReps — and that only an owner constructed without a UWorld
+// (which now logs a loud warning) reaches it. This test is the positive guard: the wide subtree must
+// replicate cleanly, and because the AutoTest harness escalates warnings, any owner-no-world condition
+// would also fail it.
 //
 // A server-side cross-check first confirms the children ARE set up as dependent drivers, so the client
 // "replication complete on all dependents" check can't pass vacuously.
