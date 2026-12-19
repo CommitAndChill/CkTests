@@ -47,6 +47,14 @@ auto
     return ck_sm_sibling_subject::DoLoadAsState(TEXT("/Script/Angelscript.Ck_SmNetSibTest_N4_Hold"));
 }
 
+auto
+    UCk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5EntityScript_UE::
+    Get_InitialStateClass() const
+    -> TSubclassOf<UCk_SmState_EntityScript>
+{
+    return ck_sm_sibling_subject::DoLoadAsState(TEXT("/Script/Angelscript.Ck_SmNetSibTest_N5_Hold"));
+}
+
 // --------------------------------------------------------------------------------------------------------------------
 
 auto
@@ -110,6 +118,12 @@ ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N4_Pawn::
     ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N4_Pawn()
 {
     _EntityScriptClass = UCk_AutoTest_NetSubject_StateMachineSiblingSubSm_N4EntityScript_UE::StaticClass();
+}
+
+ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5_Pawn::
+    ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5_Pawn()
+{
+    _EntityScriptClass = UCk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5EntityScript_UE::StaticClass();
 }
 
 // --------------------------------------------------------------------------------------------------------------------

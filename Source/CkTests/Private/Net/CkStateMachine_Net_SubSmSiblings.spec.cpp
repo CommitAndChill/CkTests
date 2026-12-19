@@ -19,6 +19,9 @@
 //      slot, not an instance: the re-entered A restarts its seqs at 1 while the root's ring still held the previous A's
 //      events. The observer's fresh A must neither replay the dead A's history (moving B first delivers the ring to it
 //      before it has published anything) nor drop the new A's first event as stale.
+//   N5 LateJoiner_* - a client that joins after the sub-SMs moved must reach every state they are in, at every depth,
+//      and follow the next move. One row lets sibling B publish more events than the ring holds after A and L last
+//      moved; another joins N4 after the hosting state was re-entered.
 //
 // Surface in Session Frontend: Ck.StateMachine.Net.SubSmSiblings
 
@@ -34,6 +37,7 @@
 #include "CkAttribute/ByteAttribute/CkByteAttribute_Utils.h"
 #include "CkEcs/EntityBridge/CkEntityBridge_Utils.h"
 #include "CkEcs/Net/CkNet_Utils.h"
+#include "CkStateMachine/Net/CkStateMachine_RepData.h"
 #include "CkStateMachine/StateMachine/CkStateMachine_Utils.h"
 #include "CkStateMachine/State/EntityScripts/CkSmState_EntityScript.h"
 #include "CkStateMachine/Task/CkSmTask_Fragment.h"
@@ -53,7 +57,7 @@ namespace ck_sm_siblings_test
     constexpr auto k_StepTimeoutSeconds = 8.0;
 
     // Counts the CkStateMachine warnings that mean a relayed/replayed sub-SM event did not land as sent: the
-    // "not active under root" lookup drop on either leg, and the replay where-it-stands check (drop or resync).
+    // "not active under root" lookup miss on either leg, and the replay where-it-stands check (drop or resync).
     class FReplayDropWatch final : public FOutputDevice
     {
     public:
@@ -117,25 +121,12 @@ namespace ck_sm_siblings_test
         TArray<FStep> _Steps;
         TArray<FExpect> _Final;
 
-        // A step that exits a hosting state on every machine, tearing a nested sub-SM down on purpose. The root's
-        // history ring still holds that sub-SM's relayed events, and leg-2 dispatch resolves the target before it
-        // deduplicates, so each later ring delivery logs it as "not active under root". Not a misroute: from that
-        // step on, those lines (and only those, for exactly that address) are tolerated. 0 = no teardown.
+        // A step that exits a hosting state on every machine, tearing a nested sub-SM down on purpose. 0 = no teardown.
         uint8 _TeardownInput = 0;
-        FString _TornDownAddress;
-    };
 
-    // The watched lines that are not the tolerated stale-ring entries of the torn-down sub-SM.
-    auto Get_UnexpectedDropLines(const FScenario& InScenario, const TArray<FString>& InLines) -> TArray<FString>
-    {
-        return InLines.FilterByPredicate([&](const FString& InLine) -> bool
-        {
-            const auto IsStaleRingEntry = NOT InScenario._TornDownAddress.IsEmpty()
-                && InLine.Contains(TEXT("WithHistory Apply"))
-                && InLine.Contains(InScenario._TornDownAddress);
-            return NOT IsStaleRingEntry;
-        });
-    }
+        // After this step a new client joins, counts as one more observer world, and must meet the step's expectation.
+        int32 _JoinAfterStep = INDEX_NONE;
+    };
 
     auto Find_Pawn(UWorld* InWorld, UClass* InPawnClass) -> PawnBaseType*
     {
@@ -375,6 +366,39 @@ namespace ck_sm_siblings_test
                     return true;
                 }),
                 When));
+
+            if (StepIdx != InScenario->_JoinAfterStep)
+            { continue; }
+
+            const auto Join = MakeShared<FCk_NetAutoTest_LateJoinResult>();
+            ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RequestLateJoin(Join, 30.0));
+
+            ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+                FCk_NetAutoTest_ServerAction::CreateLambda([InScenario](UWorld*) -> void { ++InScenario->_NumWorlds; })));
+
+            ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(InTest,
+                FCk_NetAutoTest_Assertion::CreateLambda([InScenario, Join]() -> bool
+                {
+                    return Join->Status == ECk_NetAutoTest_LateJoinStatus::Joined
+                        && Join->ClientWorld.Get() == ck::auto_test::net::Get_ClientWorld(InScenario->_NumWorlds - 2);
+                }),
+                TEXT("a new client joined and is the last client world")));
+
+            ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(InTest,
+                FCk_NetAutoTest_Condition::CreateLambda([InScenario, Step]() -> bool
+                {
+                    return Get_AllMet(*InScenario, Step._Expect);
+                }),
+                k_StepTimeoutSeconds,
+                TEXT("the late joiner's sub-SMs reach the states every other machine is in")));
+
+            ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(InTest,
+                FCk_NetAutoTest_Assertion::CreateLambda([InTest, InScenario, Step]() -> bool
+                {
+                    DoTestAll(InTest, *InScenario, Step._Expect, TEXT("after a late join"));
+                    return true;
+                }),
+                TEXT("after a late join")));
         }
 
         ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(30));
@@ -388,10 +412,9 @@ namespace ck_sm_siblings_test
                 for (const auto& Line : Lines)
                 { UE_LOG(LogTemp, Display, TEXT("[SubSmSiblingsDiag] %s"), *Line); }
 
-                const auto Unexpected = Get_UnexpectedDropLines(*InScenario, Lines);
-                InTest->TestEqual(TEXT("no relayed or replayed sub-SM event was dropped or resynced"), Unexpected.Num(), 0);
-                if (NOT Unexpected.IsEmpty())
-                { InTest->AddError(FString::Printf(TEXT("first: %s"), *Unexpected[0])); }
+                InTest->TestEqual(TEXT("no relayed or replayed sub-SM event was dropped or resynced"), Lines.Num(), 0);
+                if (NOT Lines.IsEmpty())
+                { InTest->AddError(FString::Printf(TEXT("first: %s"), *Lines[0])); }
 
                 return true;
             }),
@@ -437,7 +460,6 @@ bool FCkStateMachineNet_SubSmSiblings_OwningClient_EachSiblingFollowsItsOwnEvent
     Scenario->_NumWorlds = 3;
     // Input 5 moves A out of N1A_Host on every machine, which tears the nested L down on purpose.
     Scenario->_TeardownInput = 5;
-    Scenario->_TornDownAddress = TEXT("(Ck.SmNetSibTest.N1.Hold#0 > Ck.SmNetSibTest.N1A.Host#0)");
     Scenario->_Steps =
     {
         FStep{1, {MakeExpect({1}, TEXT("Ck_SmNetSibTest_N1B_One"), TEXT("sibling B")),
@@ -565,7 +587,6 @@ bool FCkStateMachineNet_SubSmSiblings_OwningClient_AReenteredHostingStateStartsI
     Scenario->_NumWorlds = 3;
     // Input 3 leaves Hold on every machine; the first A's relayed events are in the ring while the root is Away.
     Scenario->_TeardownInput = 3;
-    Scenario->_TornDownAddress = TEXT("(Ck.SmNetSibTest.N4.Hold#0)");
     Scenario->_Steps =
     {
         FStep{1, {MakeExpect({0}, TEXT("Ck_SmNetSibTest_N4A_One"), TEXT("sibling A")),
@@ -587,6 +608,124 @@ bool FCkStateMachineNet_SubSmSiblings_OwningClient_AReenteredHostingStateStartsI
         MakeExpect({0}, TEXT("Ck_SmNetSibTest_N4A_One"), TEXT("re-entered sibling A")),
         MakeExpect({1}, TEXT("Ck_SmNetSibTest_N4B_One"), TEXT("re-entered sibling B")),
     };
+
+    DoAddScenario(this, Scenario);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkStateMachineNet_SubSmSiblings_LateJoiner_SeesNestedSubSmsWhereTheyStand,
+    "Ck.StateMachine.Net.SubSmSiblings.LateJoiner_SeesNestedSubSmsWhereTheyStand",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FCkStateMachineNet_SubSmSiblings_LateJoiner_SeesNestedSubSmsWhereTheyStand::RunTest(const FString& Parameters)
+{
+    using namespace ck_sm_siblings_test;
+
+    bSuppressLogErrors = true;
+    bSuppressLogWarnings = true;
+
+    constexpr auto LastInput = 4;
+
+    // Hold [ A [ L ], B ]. Paths: A = {0}, L = {0, 0}, B = {1}.
+    auto Scenario = MakeShared<FScenario>();
+    Scenario->_PawnClass = ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5_Pawn::StaticClass();
+    Scenario->_IsOwningClientAuthoritative = true;
+    Scenario->_NumWorlds = 2;
+    Scenario->_Steps.Add(FStep{1, {MakeExpect({0}, TEXT("Ck_SmNetSibTest_N5A_Host"), TEXT("sibling A"))}});
+    Scenario->_Steps.Add(FStep{2, {MakeExpect({0, 0}, TEXT("Ck_SmNetSibTest_N5L_One"), TEXT("nested L under A"))}});
+
+    for (auto Input = 3; Input <= LastInput; ++Input)
+    {
+        Scenario->_Steps.Add(FStep{static_cast<uint8>(Input), {
+            MakeExpect({0}, TEXT("Ck_SmNetSibTest_N5A_Host"), TEXT("sibling A")),
+            MakeExpect({0, 0}, TEXT("Ck_SmNetSibTest_N5L_One"), TEXT("nested L under A")),
+            MakeExpect({1}, Input % 2 == 1 ? TEXT("Ck_SmNetSibTest_N5B_Odd") : TEXT("Ck_SmNetSibTest_N5B_Even"), TEXT("sibling B"))}});
+    }
+
+    // The joiner arrives one step before the last, so it must also follow a move made after it joined.
+    Scenario->_JoinAfterStep = Scenario->_Steps.Num() - 2;
+    Scenario->_Final = Scenario->_Steps.Last()._Expect;
+
+    DoAddScenario(this, Scenario);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkStateMachineNet_SubSmSiblings_LateJoiner_SeesASubSmWhoseLastMoveIsOlderThanTheRing,
+    "Ck.StateMachine.Net.SubSmSiblings.LateJoiner_SeesASubSmWhoseLastMoveIsOlderThanTheRing",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FCkStateMachineNet_SubSmSiblings_LateJoiner_SeesASubSmWhoseLastMoveIsOlderThanTheRing::RunTest(const FString& Parameters)
+{
+    using namespace ck_sm_siblings_test;
+
+    bSuppressLogErrors = true;
+    bSuppressLogWarnings = true;
+
+    // B alone publishes more events than the ring holds after A and L last moved.
+    constexpr auto LastInput = 2 + FCk_RepData_StateMachine_WithHistory::RingSize + 8;
+
+    // Hold [ A [ L ], B ]. Paths: A = {0}, L = {0, 0}, B = {1}.
+    auto Scenario = MakeShared<FScenario>();
+    Scenario->_PawnClass = ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5_Pawn::StaticClass();
+    Scenario->_IsOwningClientAuthoritative = true;
+    Scenario->_NumWorlds = 2;
+    Scenario->_Steps.Add(FStep{1, {MakeExpect({0}, TEXT("Ck_SmNetSibTest_N5A_Host"), TEXT("sibling A"))}});
+    Scenario->_Steps.Add(FStep{2, {MakeExpect({0, 0}, TEXT("Ck_SmNetSibTest_N5L_One"), TEXT("nested L under A"))}});
+
+    for (auto Input = 3; Input <= LastInput; ++Input)
+    {
+        Scenario->_Steps.Add(FStep{static_cast<uint8>(Input), {
+            MakeExpect({0}, TEXT("Ck_SmNetSibTest_N5A_Host"), TEXT("sibling A")),
+            MakeExpect({0, 0}, TEXT("Ck_SmNetSibTest_N5L_One"), TEXT("nested L under A")),
+            MakeExpect({1}, Input % 2 == 1 ? TEXT("Ck_SmNetSibTest_N5B_Odd") : TEXT("Ck_SmNetSibTest_N5B_Even"), TEXT("sibling B"))}});
+    }
+
+    // The joiner arrives one step before the last, so it must also follow a move made after it joined.
+    Scenario->_JoinAfterStep = Scenario->_Steps.Num() - 2;
+    Scenario->_Final = Scenario->_Steps.Last()._Expect;
+
+    DoAddScenario(this, Scenario);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkStateMachineNet_SubSmSiblings_LateJoiner_SeesTheReenteredInstance,
+    "Ck.StateMachine.Net.SubSmSiblings.LateJoiner_SeesTheReenteredInstance",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FCkStateMachineNet_SubSmSiblings_LateJoiner_SeesTheReenteredInstance::RunTest(const FString& Parameters)
+{
+    using namespace ck_sm_siblings_test;
+
+    bSuppressLogErrors = true;
+    bSuppressLogWarnings = true;
+
+    auto Scenario = MakeShared<FScenario>();
+    Scenario->_PawnClass = ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N4_Pawn::StaticClass();
+    Scenario->_IsOwningClientAuthoritative = true;
+    Scenario->_NumWorlds = 2;
+    Scenario->_TeardownInput = 3;
+    Scenario->_Steps =
+    {
+        FStep{1, {MakeExpect({0}, TEXT("Ck_SmNetSibTest_N4A_One"), TEXT("sibling A"))}},
+        FStep{2, {MakeExpect({0}, TEXT("Ck_SmNetSibTest_N4A_Two"), TEXT("sibling A"))}},
+        FStep{3, {MakeExpect({}, TEXT("Ck_SmNetSibTest_N4_Away"), TEXT("root"))}},
+        FStep{4, {MakeExpect({}, TEXT("Ck_SmNetSibTest_N4_Hold"), TEXT("root")),
+                  MakeExpect({0}, TEXT("Ck_SmNetSibTest_N4A_Idle"), TEXT("re-entered sibling A"))}},
+        FStep{5, {MakeExpect({1}, TEXT("Ck_SmNetSibTest_N4B_One"), TEXT("re-entered sibling B"))}},
+        FStep{6, {MakeExpect({0}, TEXT("Ck_SmNetSibTest_N4A_One"), TEXT("re-entered sibling A")),
+                  MakeExpect({1}, TEXT("Ck_SmNetSibTest_N4B_One"), TEXT("re-entered sibling B"))}},
+    };
+    Scenario->_JoinAfterStep = Scenario->_Steps.Num() - 1;
+    Scenario->_Final = Scenario->_Steps.Last()._Expect;
 
     DoAddScenario(this, Scenario);
     return true;

@@ -49,6 +49,16 @@ protected:
     virtual auto Get_InitialStateClass() const -> TSubclassOf<UCk_SmState_EntityScript> override;
 };
 
+UCLASS(BlueprintType)
+class CKTESTS_API UCk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5EntityScript_UE
+    : public UCk_AutoTest_NetSubject_StateMachineOwningClientSubSmGatedEntityScript_UE
+{
+    GENERATED_BODY()
+
+protected:
+    virtual auto Get_InitialStateClass() const -> TSubclassOf<UCk_SmState_EntityScript> override;
+};
+
 // --------------------------------------------------------------------------------------------------------------------
 //
 // ServerAuthoritative + WithHistory, AutoStart on Setup, byte input REPLICATED: the server raises the input, the
@@ -107,6 +117,15 @@ class CKTESTS_API ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N4_Pawn : pub
 
 public:
     ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N4_Pawn();
+};
+
+UCLASS()
+class CKTESTS_API ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5_Pawn : public ACk_AutoTest_NetSubject_StateMachineOwningClient_Pawn
+{
+    GENERATED_BODY()
+
+public:
+    ACk_AutoTest_NetSubject_StateMachineSiblingSubSm_N5_Pawn();
 };
 
 // --------------------------------------------------------------------------------------------------------------------
