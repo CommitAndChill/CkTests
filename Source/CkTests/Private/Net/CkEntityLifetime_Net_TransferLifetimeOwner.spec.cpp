@@ -1155,6 +1155,140 @@ bool FCkEntityLifetimeNet_DestroyHostActor_LeavesNoReplicatedMemberOnClient::Run
 
 // --------------------------------------------------------------------------------------------------------------------
 
+namespace ck_entity_lifetime_net_transfer_spec
+{
+    inline constexpr auto ForeignDriverEnsureText = TEXT("live entities outside its entity subtree");
+
+    class FForeignDriverEnsureWatch final : public FOutputDevice
+    {
+    public:
+        ~FForeignDriverEnsureWatch() override
+        {
+            Request_Stop();
+        }
+
+        auto Request_Start() -> void
+        {
+            if (_IsRegistered)
+            { return; }
+
+            GLog->AddOutputDevice(this);
+            _IsRegistered = true;
+        }
+
+        auto Request_Stop() -> void
+        {
+            if (NOT _IsRegistered)
+            { return; }
+
+            GLog->RemoveOutputDevice(this);
+            _IsRegistered = false;
+        }
+
+        auto Get_NumEnsures() const -> int32
+        {
+            return _NumEnsures.load();
+        }
+
+        auto CanBeUsedOnAnyThread() const -> bool override
+        {
+            return true;
+        }
+
+        auto CanBeUsedOnMultipleThreads() const -> bool override
+        {
+            return true;
+        }
+
+    protected:
+        // The editor's message-log mirror repeats an ensure under CkEnsures; the CkEnsure entry is the one per occurrence.
+        auto Serialize(const TCHAR* InText, ELogVerbosity::Type, const FName& InCategory) -> void override
+        {
+            if (InText != nullptr && InCategory == FName{TEXT("CkEnsure")} && FCString::Strstr(InText, ForeignDriverEnsureText) != nullptr)
+            { ++_NumEnsures; }
+        }
+
+    private:
+        bool _IsRegistered = false;
+        std::atomic<int32> _NumEnsures{0};
+    };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkEntityLifetimeNet_DestroyHostActor_ForeignMemberEnsures,
+    "Ck.EntityLifetime.Net.DestroyHostActor_ForeignMemberEnsures",
+    ck_entity_lifetime_net_transfer_spec::TestFlags)
+
+// C moves to the transient entity on the server but its driver stays a subobject of the subject actor; destroying the
+// actor takes C's replica off the client while the host keeps C.
+bool FCkEntityLifetimeNet_DestroyHostActor_ForeignMemberEnsures::RunTest(const FString& Parameters)
+{
+    using namespace ck_entity_lifetime_net_transfer_spec;
+
+    const auto State = MakeShared<FState>();
+    const auto Watch = MakeShared<FForeignDriverEnsureWatch>();
+    Add_StartAndBuild(this, State, true);
+
+    const auto Transfer = FCk_NetAutoTest_ServerAction::CreateLambda([this, State](UWorld* InServer) -> void
+    {
+        Request_Transfer(this, State->Server.Child, UCk_Utils_EcsWorld_Subsystem_UE::TryGet_TransientEntityForWorld(*InServer),
+            TEXT("C from A to the transient entity"));
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(Transfer));
+
+    const auto Moved = FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool
+    {
+        return Get_IsAlive(State->Client.Child) && UCk_Utils_EntityLifetime_UE::Get_IsTransientEntity(Get_Owner(State->Client.Child));
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this, Moved, ConvergeTimeoutSeconds,
+        TEXT("client: C's lifetime owner becomes the transient entity after the server moves it there")));
+
+    const auto DestroyHost = FCk_NetAutoTest_ServerAction::CreateLambda([this, Watch](UWorld* InServer) -> void
+    {
+        Watch->Request_Start();
+        for (auto It = TActorIterator<ACk_AutoTest_NetSubject_LifetimeTransfer_UE>(InServer); It; ++It)
+        {
+            It->Destroy();
+            return;
+        }
+
+        AddError(TEXT("server: no lifetime-transfer subject actor to destroy"));
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(DestroyHost));
+
+    const auto Converged = FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool
+    {
+        return Get_IsReclaimed(State->Client.Root) && NOT Get_IsAlive(State->Client.Child);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this, Converged, ConvergeTimeoutSeconds,
+        TEXT("client: the bridged root and C are gone after the server destroys the host actor")));
+
+    const auto Verdict = FCk_NetAutoTest_Assertion::CreateLambda([this, State, Watch]() -> bool
+    {
+        Watch->Request_Stop();
+
+        auto Passed = Check(this, Watch->Get_NumEnsures() == 1,
+            ck::Format_UE(TEXT("server: the foreign-driver ensure should fire once for the destroyed subject actor; it fired {} times"),
+                Watch->Get_NumEnsures()));
+
+        Passed = Check(this, Get_IsAlive(State->Server.Child),
+            ck::Format_UE(TEXT("server: the host should keep C, which it moved out of the actor's subtree; C is {}"),
+                Describe_State(State->Server, State->Server.Child))) && Passed;
+
+        Passed = Check(this, NOT Get_IsAlive(State->Client.Child),
+            ck::Format_UE(TEXT("client: C should be gone with its driver's host actor; C is {}"),
+                Describe_State(State->Client, State->Client.Child))) && Passed;
+
+        return Passed;
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this, Verdict, TEXT("host actor destroy with a foreign member ensures once")));
+
+    Add_End(this);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FCkEntityLifetimeNet_Transfer_DoesNotReconstructChildOnClient,
     "Ck.EntityLifetime.Net.Transfer_DoesNotReconstructChildOnClient",
