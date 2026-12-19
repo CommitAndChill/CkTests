@@ -20,6 +20,10 @@
 //      i. WithoutHistory, mismatched, nothing missing                  -> resync (latest-state snaps to current)
 //      j. WithoutHistory, an event naming the state it stands in       -> re-enters (a re-entry, not consumed)
 //      k. a never-entered SM stands at its initial state               -> no warning, watermark advances
+// R3 AMissingSubSmIsReported - relayed events whose sub-SM is not here, through the WithHistory receive dispatch:
+//      l. its hosting state is not where this machine stands, at either depth -> they wait, no warning
+//      m. its hosting state is current with its tasks entered                 -> nothing will build it, so it warns
+// H1 TheRingKeepsTheNewestEventAtEveryAddress - eviction over RingSize, as a pure function over the array.
 // D1 ADuplicateAddressIsRefused - a sub-SM task entered a second time builds a sub-SM at the address its first one
 //    still holds: the task ensures, destroys the new sub-SM, fails, and the first sub-SM keeps the address.
 //
@@ -43,6 +47,7 @@
 #include "CkEcs/Persistence/CkPersistenceHandlerRegistry.h"
 #include "CkStateMachine/Net/CkStateMachine_NetContextUtils.h"
 #include "CkStateMachine/Net/CkStateMachine_RepData.h"
+#include "CkStateMachine/Net/CkStateMachine_Replication.h"
 #include "CkStateMachine/Net/CkStateMachine_NetContext.h"
 #include "CkStateMachine/State/CkSmState_Fragment.h"
 #include "CkStateMachine/State/EntityScripts/CkSmState_EntityScript.h"
@@ -87,7 +92,7 @@ namespace ck_sm_subsm_address_test
             { return; }
 
             const auto Text = FString{InText};
-            if (NOT Text.Contains(TEXT("Replay check")))
+            if (NOT Text.Contains(TEXT("Replay check")) && NOT Text.Contains(TEXT("not active under root")))
             { return; }
 
             FScopeLock Lock{&_Guard};
@@ -747,6 +752,138 @@ bool FCkStateMachine_SubSmAddress_ReplayCheckEdgeCases::RunTest(const FString& P
         TEXT("k. never-entered SM stands at its initial state")));
 
     DoAddEnd(this);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkStateMachine_SubSmAddress_AMissingSubSmIsReported,
+    "Ck.StateMachine.SubSmAddress.AMissingSubSmIsReported",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FCkStateMachine_SubSmAddress_AMissingSubSmIsReported::RunTest(const FString& Parameters)
+{
+    using namespace ck_sm_subsm_address_test;
+
+    bSuppressLogErrors = true;
+    bSuppressLogWarnings = true;
+
+    DoAddStart(this, false);
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+        FCk_NetAutoTest_ServerAction::CreateLambda([this](UWorld*) -> void
+        {
+            const auto* Handler = FCk_PersistenceHandlerRegistry::Resolve(FCk_RepData_StateMachine_WithHistory::StaticStruct());
+            if (Handler == nullptr || NOT static_cast<bool>(Handler->NetApply))
+            { AddError(TEXT("no NetApply registered for the WithHistory payload")); return; }
+
+            const auto Deliver = [&](const FSubSmAddress& InAddress) -> int32
+            {
+                auto Payload = FCk_RepData_StateMachine_WithHistory{};
+                Payload.Set_RunStatus(ECk_SmRunStatus::Running);
+                Payload.Get_History().Add(Make_Event(InAddress, TEXT("Ck_SmNetSibTest_N3B_Idle"), TEXT("Ck_SmNetSibTest_N3B_One"), 1));
+                auto RootEntity = FCk_Handle{GRoot};
+                GLog->FlushThreadedLogs();
+                Get_Watch().Reset();
+                Handler->NetApply(RootEntity, FInstancedStruct::Make(Payload), {});
+                GLog->FlushThreadedLogs();
+                return Get_WatchCount(TEXT("not active under root"));
+            };
+
+            const auto HoldTag = Get_Tag(TEXT("Ck_SmNetSibTest_N3_Hold"));
+            const auto HostTag = Get_Tag(TEXT("Ck_SmNetSibTest_N3A_Host"));
+            const auto ElsewhereTag = Get_Tag(TEXT("Ck_SmNetSibTest_N3B_Two"));
+
+            TestEqual(TEXT("l. the root stands elsewhere: the events wait"),
+                Deliver(FSubSmAddress::Make({ElsewhereTag}, {0})), 0);
+            TestEqual(TEXT("l. sub-SM A stands elsewhere: the events wait"),
+                Deliver(FSubSmAddress::Make({HoldTag, ElsewhereTag}, {0, 0})), 0);
+            TestEqual(TEXT("m. Hold is current and has no third sub-SM: reported"),
+                Deliver(FSubSmAddress::Make({HoldTag}, {2})), 1);
+            TestEqual(TEXT("m. A_Host is current and has no third sub-SM: reported"),
+                Deliver(FSubSmAddress::Make({HoldTag, HostTag}, {0, 2})), 1);
+            TestEqual(TEXT("m. an intermediate level is missing: reported"),
+                Deliver(FSubSmAddress::Make({HoldTag, HostTag}, {2, 0})), 1);
+        })));
+
+    DoAddEnd(this);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkStateMachine_SubSmAddress_TheRingKeepsTheNewestEventAtEveryAddress,
+    "Ck.StateMachine.SubSmAddress.TheRingKeepsTheNewestEventAtEveryAddress",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FCkStateMachine_SubSmAddress_TheRingKeepsTheNewestEventAtEveryAddress::RunTest(const FString& Parameters)
+{
+    using FSubSmAddress = ck::statemachine::FSubSmAddress;
+
+    constexpr auto RingSize = FCk_RepData_StateMachine_WithHistory::RingSize;
+
+    // Slot 0 is the root; any other slot is its own address.
+    const auto Append = [](TArray<FCk_Sm_TransitionEvent>& InHistory, int32 InSlot, int32 InSeq) -> void
+    {
+        auto Event = FCk_Sm_TransitionEvent{{}, {}, InSeq, 0};
+        if (InSlot > 0)
+        { FSubSmAddress::Make({FGameplayTag{}}, {static_cast<uint8>(InSlot)}).Request_WriteTo(Event); }
+        ck::statemachine::Request_AppendToHistory(InHistory, Event);
+    };
+    const auto SeqsAt = [](const TArray<FCk_Sm_TransitionEvent>& InHistory, int32 InSlot) -> TArray<int32>
+    {
+        auto Seqs = TArray<int32>{};
+        for (const auto& Event : InHistory)
+        {
+            const auto Address = FSubSmAddress::Make(Event);
+            const auto Slot = Address.Get_IsRoot() ? 0 : static_cast<int32>(Address.Get_Ordinals()[0]);
+            if (Slot == InSlot)
+            { Seqs.Add(Event.Get_Seq()); }
+        }
+        return Seqs;
+    };
+
+    {
+        auto History = TArray<FCk_Sm_TransitionEvent>{};
+        for (auto Seq = 1; Seq <= RingSize + 5; ++Seq)
+        { Append(History, 0, Seq); }
+        TestEqual(TEXT("one address: the ring holds RingSize events"), History.Num(), RingSize);
+        TestEqual(TEXT("one address: the oldest went first"), History[0].Get_Seq(), 6);
+        TestEqual(TEXT("one address: the newest is last"), History.Last().Get_Seq(), RingSize + 5);
+    }
+    {
+        auto History = TArray<FCk_Sm_TransitionEvent>{};
+        Append(History, 0, 1);
+        Append(History, 1, 1);
+        Append(History, 1, 2);
+        for (auto Seq = 1; Seq <= RingSize * 2; ++Seq)
+        { Append(History, 2, Seq); }
+        TestEqual(TEXT("a busy sub-SM: the ring holds RingSize events"), History.Num(), RingSize);
+        TestTrue(TEXT("a busy sub-SM: the root's only event stays"), SeqsAt(History, 0) == TArray<int32>{1});
+        TestTrue(TEXT("a busy sub-SM: the quiet one keeps its newest event only"), SeqsAt(History, 1) == TArray<int32>{2});
+
+        const auto Busy = SeqsAt(History, 2);
+        auto IsContiguous = Busy.Last() == RingSize * 2;
+        for (auto Index = 1; Index < Busy.Num(); ++Index)
+        { IsContiguous = IsContiguous && Busy[Index] == Busy[Index - 1] + 1; }
+        TestTrue(TEXT("a busy sub-SM: its events stay in order with none missing between them"), IsContiguous);
+    }
+    {
+        constexpr auto Slots = RingSize + 10;
+        auto History = TArray<FCk_Sm_TransitionEvent>{};
+        for (auto Seq = 1; Seq <= 3; ++Seq)
+        {
+            for (auto Slot = 0; Slot < Slots; ++Slot)
+            { Append(History, Slot, Seq); }
+        }
+        TestEqual(TEXT("more addresses than RingSize: one event each"), History.Num(), Slots);
+        auto AllNewest = true;
+        for (auto Slot = 0; Slot < Slots; ++Slot)
+        { AllNewest = AllNewest && SeqsAt(History, Slot) == TArray<int32>{3}; }
+        TestTrue(TEXT("more addresses than RingSize: each is the newest at its address"), AllNewest);
+    }
     return true;
 }
 

@@ -37,6 +37,12 @@
 //   N4_Hold [ A, B ] --(=3)--> N4_Away --(=4)--> N4_Hold
 //     A: N4A_Idle --(=1 or =6)--> N4A_One --(=2)--> N4A_Two
 //     B: N4B_Idle --(=5)--> N4B_One
+//
+// N5 - a nested sub-SM that settles beside a sibling that never stops moving:
+//   N5_Hold [ A, B ]
+//     A: N5A_Idle --(1)--> N5A_Host [ L ]
+//     L: N5L_Idle --(2)--> N5L_One
+//     B: N5B_Even --(odd, from 3)--> N5B_Odd --(even, from 4)--> N5B_Even
 //============================================================================
 
 // ----------------------------------------------------------------------------
@@ -177,6 +183,26 @@ UCLASS()
 class UCk_SmNetSibTest_InputIs5 : UCk_SmNetSibTest_InputIs
 {
     default _Threshold = 5;
+}
+
+// ----------------------------------------------------------------------------
+// Satisfied while the byte input is >= _Threshold and has _Threshold's parity.
+// ----------------------------------------------------------------------------
+UCLASS()
+class UCk_SmNetSibTest_InputOddFrom3 : UCk_SmNetSibTest_InputAtLeast1
+{
+    default _Threshold = 3;
+
+    protected bool Get_IsMet(int32 InValue) const override
+    {
+        return InValue >= _Threshold && (InValue % 2) == (_Threshold % 2);
+    }
+}
+
+UCLASS()
+class UCk_SmNetSibTest_InputEvenFrom4 : UCk_SmNetSibTest_InputOddFrom3
+{
+    default _Threshold = 4;
 }
 
 // ----------------------------------------------------------------------------
@@ -544,6 +570,84 @@ class UCk_SmNetSibTest_N4_Hold : UCk_SmNetSibTest_Step
     default _SecondTask = UCk_SmNetSibTest_N4B_Task;
     default _NextState = UCk_SmNetSibTest_N4_Away;
     default _NextCondition = UCk_SmNetSibTest_InputIs3;
+}
+
+// ============================================================================
+// N5
+// ============================================================================
+
+UCLASS()
+class UCk_SmNetSibTest_N5L_One : UCk_SmNetSibTest_Step
+{
+}
+
+UCLASS()
+class UCk_SmNetSibTest_N5L_Idle : UCk_SmNetSibTest_Step
+{
+    default _NextState = UCk_SmNetSibTest_N5L_One;
+    default _NextCondition = UCk_SmNetSibTest_InputAtLeast2;
+}
+
+UCLASS()
+class UCk_SmNetSibTest_N5L_Task : UCk_SmTask_SubStateMachine
+{
+    default _InitialStateClass = UCk_SmNetSibTest_N5L_Idle;
+    default _CompletionBehavior = ECk_SmTask_SubSm_CompletionBehavior::KeepRunning;
+}
+
+UCLASS()
+class UCk_SmNetSibTest_N5A_Host : UCk_SmNetSibTest_Step
+{
+    default _FirstTask = UCk_SmNetSibTest_N5L_Task;
+}
+
+UCLASS()
+class UCk_SmNetSibTest_N5A_Idle : UCk_SmNetSibTest_Step
+{
+    default _NextState = UCk_SmNetSibTest_N5A_Host;
+    default _NextCondition = UCk_SmNetSibTest_InputAtLeast1;
+}
+
+UCLASS()
+class UCk_SmNetSibTest_N5A_Task : UCk_SmTask_SubStateMachine
+{
+    default _InitialStateClass = UCk_SmNetSibTest_N5A_Idle;
+    default _CompletionBehavior = ECk_SmTask_SubSm_CompletionBehavior::KeepRunning;
+}
+
+// Leads back to N5B_Even; added in DoDefineState for the same reason as N4_Away.
+UCLASS()
+class UCk_SmNetSibTest_N5B_Odd : UCk_SmState_EntityScript
+{
+    UFUNCTION(BlueprintOverride)
+    void DoDefineState(FCk_Handle_SmState_UnderConstruction& InHandle)
+    {
+        auto _CkPerfScope = ck::ScopedStat();
+
+        auto Transition = AddTransition(InHandle, UCk_SmNetSibTest_N5B_Even);
+        AddCondition(Transition, UCk_SmNetSibTest_InputEvenFrom4);
+    }
+}
+
+UCLASS()
+class UCk_SmNetSibTest_N5B_Even : UCk_SmNetSibTest_Step
+{
+    default _NextState = UCk_SmNetSibTest_N5B_Odd;
+    default _NextCondition = UCk_SmNetSibTest_InputOddFrom3;
+}
+
+UCLASS()
+class UCk_SmNetSibTest_N5B_Task : UCk_SmTask_SubStateMachine
+{
+    default _InitialStateClass = UCk_SmNetSibTest_N5B_Even;
+    default _CompletionBehavior = ECk_SmTask_SubSm_CompletionBehavior::KeepRunning;
+}
+
+UCLASS()
+class UCk_SmNetSibTest_N5_Hold : UCk_SmNetSibTest_Step
+{
+    default _FirstTask = UCk_SmNetSibTest_N5A_Task;
+    default _SecondTask = UCk_SmNetSibTest_N5B_Task;
 }
 
 // ============================================================================
