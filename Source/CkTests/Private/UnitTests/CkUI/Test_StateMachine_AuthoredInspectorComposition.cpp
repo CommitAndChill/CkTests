@@ -784,12 +784,16 @@ bool FCkTest_StateMachine_AuthoredInspectorComposition::RunTest(const FString& P
                         const auto Events = Recorder->Get_EventsForState(UCk_AutoTest_Sm_RecordingState_D::StaticClass());
                         const auto Offset = Scenario->InitialRecordedEvents;
                         auto OnlyDeduplicatedExitAttemptsFollow = Events.Num() - Offset >= 2;
+                        auto DoExitCount = 0;
                         for (auto Index = Offset + 2; Index < Events.Num(); ++Index)
                         {
+                            DoExitCount += Events[Index].Kind == ECk_AutoTest_Sm_EventKind::DoExitState ? 1 : 0;
                             OnlyDeduplicatedExitAttemptsFollow = OnlyDeduplicatedExitAttemptsFollow
-                                && Events[Index].Kind == ECk_AutoTest_Sm_EventKind::ExitState;
+                                && (Events[Index].Kind == ECk_AutoTest_Sm_EventKind::ExitState
+                                    || Events[Index].Kind == ECk_AutoTest_Sm_EventKind::DoExitState);
                         }
-                        if (TestTrue(TEXT("one Enter is followed by Exit; only EndPlay dedup exit attempts may trail"),
+                        OnlyDeduplicatedExitAttemptsFollow = OnlyDeduplicatedExitAttemptsFollow && DoExitCount <= 1;
+                        if (TestTrue(TEXT("one Enter is followed by Exit and at most one DoExit; only EndPlay dedup exit attempts may trail"),
                             OnlyDeduplicatedExitAttemptsFollow))
                         {
                             TestTrue(TEXT("real state lifecycle callbacks preserve Enter then Exit ordering"),
