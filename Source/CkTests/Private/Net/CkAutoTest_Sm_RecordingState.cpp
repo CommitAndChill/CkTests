@@ -3,6 +3,7 @@
 #include "CkTests/Net/CkAutoTest_Sm_Recorder.h"
 
 #include "CkEcs/EntityLifetime/CkEntityLifetime_Utils.h"
+#include "CkStateMachine/State/CkSmState_Fragment.h"
 
 // --------------------------------------------------------------------------------------------------------------------
 
@@ -59,7 +60,16 @@ auto
     ck::auto_test::sm_recording::RecordEvent_OnWorld(
         World, GetClass(), ECk_AutoTest_Sm_EventKind::ExitState, InNetContext);
 
+    // ExitState is called again for a state already exited (the EndPlay path); DoExitState runs only for an active one.
+    const auto WasActive = InHandle.Has<ck::FTag_SmState_Active>();
+
     Super::ExitState(InHandle, InNetContext);
+
+    if (WasActive)
+    {
+        ck::auto_test::sm_recording::RecordEvent_OnWorld(
+            World, GetClass(), ECk_AutoTest_Sm_EventKind::DoExitState, InNetContext);
+    }
 }
 
 // --------------------------------------------------------------------------------------------------------------------

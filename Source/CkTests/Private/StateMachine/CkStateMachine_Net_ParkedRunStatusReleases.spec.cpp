@@ -11,7 +11,8 @@
 //    appends the snap A -> B (seq 100) behind event 1 and Paused parks. Event 1 commits B; the snap is then consumed
 //    without a commit (the replica already stands in B). Expected: B, watermark 100, Paused, nothing parked, one
 //    entry into B.
-// R2 ALaggedRingEndingStoppedStopsOnce - the same with Stopped: Stopped, nothing parked, OnSmStopped fired once.
+// R2 ALaggedRingEndingStoppedStopsOnce - the same with Stopped: Stopped, nothing parked, OnSmStopped fired once, and B
+//    exited as the authority's Stop exited it, leaving no current state.
 // R3 AMisaddressedLastEventReleasesTheParkedStatus - the last queued event is addressed to a sub-SM, so the replay
 //    drops it. The receive handler routes events by address, so it never queues a misaddressed event on a root SM;
 //    the event is placed on the replay queue directly, the seam the relay and the receive handler write to.
@@ -155,8 +156,9 @@ namespace ck_sm_parked_run_status_test
     }
 
     auto
-        Get_EnterCount(
-            TSubclassOf<UCk_SmState_EntityScript> InState)
+        Get_EventCount(
+            TSubclassOf<UCk_SmState_EntityScript> InState,
+            ECk_AutoTest_Sm_EventKind InKind)
         -> int32
     {
         auto* Server = ck::auto_test::net::Get_ServerWorld();
@@ -167,11 +169,17 @@ namespace ck_sm_parked_run_status_test
         auto Count = 0;
         for (const auto& Event : Recorder->Get_EventsForState(InState))
         {
-            if (Event.Kind == ECk_AutoTest_Sm_EventKind::EnterState)
+            if (Event.Kind == InKind)
             { ++Count; }
         }
         return Count;
     }
+
+    auto
+        Get_EnterCount(
+            TSubclassOf<UCk_SmState_EntityScript> InState)
+        -> int32
+    { return Get_EventCount(InState, ECk_AutoTest_Sm_EventKind::EnterState); }
 
     // PIE, one Running SM in A with the OnSmStopped counter bound.
     auto
@@ -343,8 +351,9 @@ bool FCkStateMachineNet_ParkedRunStatus_ALaggedRingEndingStoppedStopsOnce::RunTe
     ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
         FCk_NetAutoTest_Assertion::CreateLambda([this]() -> bool
         {
-            TestEqual(TEXT("the replica stands in B"),
-                UCk_Utils_StateMachine_UE::Get_CurrentStateClass(GSm).Get(), Get_B().Get());
+            TestNull(TEXT("the replica has no current state, as the authority's Stop left it"),
+                UCk_Utils_StateMachine_UE::Get_CurrentStateClass(GSm).Get());
+            TestEqual(TEXT("B exited exactly once"), Get_EventCount(Get_B(), ECk_AutoTest_Sm_EventKind::DoExitState), 1);
             TestEqual(TEXT("the watermark is at the ring's last seq"), Get_Watermark(), 100);
             TestEqual(TEXT("the replica is Stopped, as the authority is"),
                 static_cast<int32>(UCk_Utils_StateMachine_UE::Get_RunStatus(GSm)), static_cast<int32>(ECk_SmRunStatus::Stopped));
