@@ -282,27 +282,134 @@ namespace ck_test_inventory_sync
         Data.Inventories = {MoveTemp(Source), MoveTemp(Target)};
         return FInstancedStruct::Make(Data);
     }
-}
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotAdmissionTest,
-    "Ck.Inventory.Net.NamedSiblingSnapshots.AdmissionAndQueuedReplacement",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-auto FCkInventoryNamedSnapshotAdmissionTest::RunTest(const FString&) -> bool
-{
-    using namespace ck_test_inventory_sync;
-    // Each of the two shape cases emits both the native ensure and the
-    // editor message-log diagnostic from this latent action's editor context.
-    AddExpectedError(TEXT("Inventory named snapshot repeats an item identity"), EAutomationExpectedErrorFlags::Contains, 4);
-    AddExpectedError(TEXT("Inventory named snapshot has an invalid or repeated inventory name"), EAutomationExpectedErrorFlags::Contains, 4);
-    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(2, TEXT("/Engine/Maps/Entry")));
-    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(2, 30.0f));
-    for (const auto Spatial : {false, true})
+    struct FNamedEntry
     {
-        const auto State = MakeShared<FState>();
-        State->_Case._Spatial = Spatial;
+        FCk_Handle_Item _Item;
+        FIntPoint _Coordinate = FIntPoint{0, 0};
+        ECk_CardinalRotation _Rotation = ECk_CardinalRotation::None;
+    };
+
+    struct FNamedRow
+    {
+        FGameplayTag _Name;
+        TArray<FNamedEntry> _Entries;
+    };
+
+    struct FQueuedSync
+    {
+        TArray<FCk_Handle_Item> _Current;
+        TArray<FCk_Handle_Item> _Previous;
+    };
+
+    auto
+        MakeNamedRows(
+            const FState& InState,
+            const TArray<FNamedRow>& InRows)
+        -> FInstancedStruct
+    {
+        if (InState._Case._Spatial)
+        {
+            auto Data = FCk_RepData_Inventory_Spatial_NamedItems{};
+            for (const auto& Row : InRows)
+            {
+                auto& Snapshot = Data.Inventories.AddDefaulted_GetRef();
+                Snapshot.InventoryName = Row._Name;
+                for (const auto& Named : Row._Entries)
+                {
+                    auto Entry = FCk_InventoryItem_Spatial_ReplicatedEntry{Named._Item};
+                    Entry.Set_Coordinate(Named._Coordinate);
+                    Entry.Set_Rotation(Named._Rotation);
+                    Snapshot.Items.Add(Entry);
+                }
+            }
+            return FInstancedStruct::Make(Data);
+        }
+
+        auto Data = FCk_RepData_Inventory_DataOnly_NamedItems{};
+        for (const auto& Row : InRows)
+        {
+            auto& Snapshot = Data.Inventories.AddDefaulted_GetRef();
+            Snapshot.InventoryName = Row._Name;
+            for (const auto& Named : Row._Entries)
+            { Snapshot.Items.Emplace(Named._Item); }
+        }
+        return FInstancedStruct::Make(Data);
+    }
+
+    auto
+        Get_NamedHandler(
+            const FState& InState)
+        -> const FCk_PersistenceHandlerRegistry::FHandler&
+    {
+        const auto* Handler = FCk_PersistenceHandlerRegistry::Find(InState._Case._Spatial
+            ? FCk_RepData_Inventory_Spatial_NamedItems::StaticStruct()
+            : FCk_RepData_Inventory_DataOnly_NamedItems::StaticStruct());
+        check(Handler != nullptr);
+        return *Handler;
+    }
+
+    auto
+        ApplyNamed(
+            FState& InState,
+            const FInstancedStruct& InPayload)
+        -> ECk_Persistence_ApplyResult
+    {
+        return Get_NamedHandler(InState).NetApply(InState._SourceOwner, InPayload, {});
+    }
+
+    auto
+        Get_Name(
+            const FCk_Handle_Inventory& InInventory)
+        -> FGameplayTag
+    {
+        return InInventory.Get<ck::FFragment_Inventory_Params>().Get_Name();
+    }
+
+    auto
+        TryGet_QueuedSync(
+            const FState& InState,
+            const FCk_Handle_Inventory& InInventory)
+        -> TOptional<FQueuedSync>
+    {
+        if (NOT HasPendingSync(InState, InInventory))
+        { return {}; }
+
+        const auto Read = [](const auto& InSync) -> FQueuedSync
+        {
+            auto Queued = FQueuedSync{};
+            for (const auto& Entry : InSync.Get_ItemsToReplicate())
+            { Queued._Current.Add(Entry.Get_ItemHandle()); }
+            for (const auto& Entry : InSync.Get_ItemsToReplicate_Previous())
+            { Queued._Previous.Add(Entry.Get_ItemHandle()); }
+            return Queued;
+        };
+
+        return InState._Case._Spatial
+            ? Read(InInventory.Get<ck::FFragment_Inventory_Spatial_SyncReplication>())
+            : Read(InInventory.Get<ck::FFragment_Inventory_DataOnly_SyncReplication>());
+    }
+
+    auto
+        IsQueued(
+            const FState& InState,
+            const FCk_Handle_Inventory& InInventory,
+            const TArray<FCk_Handle_Item>& InCurrent,
+            const TArray<FCk_Handle_Item>& InPrevious)
+        -> bool
+    {
+        const auto Queued = TryGet_QueuedSync(InState, InInventory);
+        return Queued.IsSet() && Queued->_Current == InCurrent && Queued->_Previous == InPrevious;
+    }
+
+    auto
+        AddNamedFixture(
+            FAutomationTestBase& InTest,
+            const TSharedRef<FState>& State)
+        -> void
+    {
         ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnClient(0,
-            FCk_NetAutoTest_ServerAction::CreateLambda([this, State](UWorld* World)
+            FCk_NetAutoTest_ServerAction::CreateLambda([State](UWorld* World)
             {
                 State->_Root = UCk_Utils_EntityLifetime_UE::Request_CreateEntity_TransientOwner(World);
                 UCk_Utils_Net_UE::Add(State->_Root, FCk_Net_ConnectionSettings{
@@ -334,7 +441,7 @@ auto FCkInventoryNamedSnapshotAdmissionTest::RunTest(const FString&) -> bool
                 BindDelta(State->_Source, State->_SourceListener);
                 BindDelta(State->_Target, State->_TargetListener);
             })));
-        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this,
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(&InTest,
             FCk_NetAutoTest_Condition::CreateLambda([State]
             {
                 return ck::IsValid(State->_Source) && ck::IsValid(State->_Target)
@@ -342,6 +449,70 @@ auto FCkInventoryNamedSnapshotAdmissionTest::RunTest(const FString&) -> bool
                     && UCk_Utils_2dGridSystem_UE::Has(State->_Item)
                     && UCk_Utils_2dGridSystem_UE::Has(State->_SecondaryItem);
             }), WaitSeconds, TEXT("Named sibling production composition finishes")));
+    }
+
+    using FNamedStep = TFunction<void(FState&)>;
+
+    auto
+        AddNamedStep(
+            const TSharedRef<FState>& InState,
+            FNamedStep InStep)
+        -> void
+    {
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnClient(0,
+            FCk_NetAutoTest_ServerAction::CreateLambda([InState, InStep](UWorld*) { InStep(*InState); })));
+    }
+
+    auto
+        AddNamedSyncsConsumed(
+            FAutomationTestBase& InTest,
+            const TSharedRef<FState>& InState)
+        -> void
+    {
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(&InTest,
+            FCk_NetAutoTest_Condition::CreateLambda([InState]
+            { return NOT HasPendingSync(*InState, InState->_Source) && NOT HasPendingSync(*InState, InState->_Target); }),
+            WaitSeconds, TEXT("Staged named snapshots are consumed")));
+    }
+
+    auto
+        AddNamedCases(
+            FAutomationTestBase& InTest,
+            const TArray<bool>& InSpatialCases,
+            TFunction<void(const TSharedRef<FState>&)> InAddSteps)
+        -> void
+    {
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(2, TEXT("/Engine/Maps/Entry")));
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(2, 30.0f));
+        for (const auto Spatial : InSpatialCases)
+        {
+            const auto State = MakeShared<FState>();
+            State->_Case._Spatial = Spatial;
+            AddNamedFixture(InTest, State);
+            InAddSteps(State);
+        }
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_EndPIE());
+    }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotAdmissionTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.AdmissionAndQueuedReplacement",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotAdmissionTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    // Each of the two shape cases emits both the native ensure and the
+    // editor message-log diagnostic from this latent action's editor context.
+    AddExpectedError(TEXT("Inventory named snapshot repeats an item identity"), EAutomationExpectedErrorFlags::Contains, 4);
+    AddExpectedError(TEXT("Inventory named snapshot has an invalid or repeated inventory name"), EAutomationExpectedErrorFlags::Contains, 4);
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(2, TEXT("/Engine/Maps/Entry")));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(2, 30.0f));
+    for (const auto Spatial : {false, true})
+    {
+        const auto State = MakeShared<FState>();
+        State->_Case._Spatial = Spatial;
+        AddNamedFixture(*this, State);
         ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnClient(0,
             FCk_NetAutoTest_ServerAction::CreateLambda([this, State](UWorld*)
             {
@@ -355,35 +526,28 @@ auto FCkInventoryNamedSnapshotAdmissionTest::RunTest(const FString&) -> bool
                 TestEqual(TEXT("Newer snapshot replaces pending target before consumption"),
                     Handler->NetApply(State->_SourceOwner, Latest, TOptional<FInstancedStruct>{Initial}), ECk_Persistence_ApplyResult::Applied);
                 const auto Unresolved = MakeNamedBatch(*State, {State->_Item}, {FCk_Handle_Item{}});
-                TestEqual(TEXT("Unresolved sibling rejects whole batch without replacing existing queues"),
+                TestEqual(TEXT("Unresolved sibling entry keeps the batch waiting"),
                     Handler->NetApply(State->_SourceOwner, Unresolved, {}), ECk_Persistence_ApplyResult::NotReady);
+                TestTrue(TEXT("Its resolved remainder replaces both queues over the earliest empty previous"),
+                    IsQueued(*State, State->_Source, {State->_Item}, {}) && IsQueued(*State, State->_Target, {}, {}));
                 const auto DuplicateItem = MakeNamedBatch(*State, {State->_Item}, {State->_Item});
                 TestEqual(TEXT("Duplicate cross-sibling item identity rejects whole batch"),
                     Handler->NetApply(State->_SourceOwner, DuplicateItem, {}), ECk_Persistence_ApplyResult::Rejected);
                 const auto DuplicateName = MakeNamedBatch(*State, {State->_Item}, {State->_SecondaryItem}, true);
                 TestEqual(TEXT("Duplicate sibling name rejects whole batch"),
                     Handler->NetApply(State->_SourceOwner, DuplicateName, {}), ECk_Persistence_ApplyResult::Rejected);
+                TestTrue(TEXT("Rejected batches leave both queues as they were"),
+                    IsQueued(*State, State->_Source, {State->_Item}, {}) && IsQueued(*State, State->_Target, {}, {}));
+                TestEqual(TEXT("A resolvable snapshot replaces the partial queues"),
+                    Handler->NetApply(State->_SourceOwner, Latest, {}), ECk_Persistence_ApplyResult::Applied);
                 TestTrue(TEXT("Admission and rejected batches do not mutate either record"),
                     UCk_Utils_Inventory_UE::Get_Items(State->_Source).IsEmpty()
                     && UCk_Utils_Inventory_UE::Get_Items(State->_Target).IsEmpty());
                 TestTrue(TEXT("Admission publishes no partial downstream deltas"),
                     State->_SourceListener->_Deltas.IsEmpty() && State->_TargetListener->_Deltas.IsEmpty());
-                if (State->_Case._Spatial)
-                {
-                    const auto& Source = State->_Source.Get<ck::FFragment_Inventory_Spatial_SyncReplication>();
-                    const auto& Target = State->_Target.Get<ck::FFragment_Inventory_Spatial_SyncReplication>();
-                    TestTrue(TEXT("Rejected batches preserve newest current and earliest empty previous"),
-                        Source.Get_ItemsToReplicate().IsEmpty() && Source.Get_ItemsToReplicate_Previous().IsEmpty()
-                        && Target.Get_ItemsToReplicate().Num() == 2 && Target.Get_ItemsToReplicate_Previous().IsEmpty());
-                }
-                else
-                {
-                    const auto& Source = State->_Source.Get<ck::FFragment_Inventory_DataOnly_SyncReplication>();
-                    const auto& Target = State->_Target.Get<ck::FFragment_Inventory_DataOnly_SyncReplication>();
-                    TestTrue(TEXT("Rejected batches preserve newest current and earliest empty previous"),
-                        Source.Get_ItemsToReplicate().IsEmpty() && Source.Get_ItemsToReplicate_Previous().IsEmpty()
-                        && Target.Get_ItemsToReplicate().Num() == 2 && Target.Get_ItemsToReplicate_Previous().IsEmpty());
-                }
+                TestTrue(TEXT("The queues hold the newest current and the earliest empty previous"),
+                    IsQueued(*State, State->_Source, {}, {})
+                    && IsQueued(*State, State->_Target, {State->_Item, State->_SecondaryItem}, {}));
             })));
         ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this,
             FCk_NetAutoTest_Condition::CreateLambda([State]
@@ -406,6 +570,257 @@ auto FCkInventoryNamedSnapshotAdmissionTest::RunTest(const FString&) -> bool
             })));
     }
     ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_EndPIE());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotUnresolvedEntryTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.UnresolvedEntryIsLeftOut",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotUnresolvedEntryTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    AddNamedCases(*this, {false, true}, [this](const TSharedRef<FState>& State)
+    {
+        AddNamedStep(State, [this](FState& S)
+        {
+            const auto Payload = MakeNamedRows(S, {
+                {Get_Name(S._Source), {{FCk_Handle_Item{}}, {S._Item}}},
+                {Get_Name(S._Target), {{S._SecondaryItem, FIntPoint{2, 2}}}}});
+            TestEqual(TEXT("The batch keeps waiting"), ApplyNamed(S, Payload), ECk_Persistence_ApplyResult::NotReady);
+            TestTrue(TEXT("The entry's resolved sibling is staged"), IsQueued(S, S._Source, {S._Item}, {}));
+            TestTrue(TEXT("The other inventory is staged"), IsQueued(S, S._Target, {S._SecondaryItem}, {}));
+        });
+    });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotUncomposedInventoryTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.UncomposedInventoryIsSkipped",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotUncomposedInventoryTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    AddNamedCases(*this, {false, true}, [this](const TSharedRef<FState>& State)
+    {
+        AddNamedStep(State, [this](FState& S)
+        {
+            const auto Payload = MakeNamedRows(S, {
+                {TAG_Inventory_AutoTest_Net_SharedOwner_DataOnly_Late.GetTag(), {{FCk_Handle_Item{}}}},
+                {Get_Name(S._Source), {{S._Item}}},
+                {Get_Name(S._Target), {{S._SecondaryItem, FIntPoint{2, 2}}}}});
+            TestEqual(TEXT("The batch keeps waiting"), ApplyNamed(S, Payload), ECk_Persistence_ApplyResult::NotReady);
+            TestTrue(TEXT("Both composed inventories are staged"),
+                IsQueued(S, S._Source, {S._Item}, {}) && IsQueued(S, S._Target, {S._SecondaryItem}, {}));
+        });
+    });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotUnchangedRetryTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.UnchangedRetryStagesNothing",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotUnchangedRetryTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    AddNamedCases(*this, {false, true}, [this](const TSharedRef<FState>& State)
+    {
+        const auto MakePartial = [](const FState& S, const TArray<FNamedEntry>& Resolved)
+        {
+            auto Entries = Resolved;
+            Entries.Add({FCk_Handle_Item{}});
+            return MakeNamedRows(S, {{Get_Name(S._Source), Entries}, {Get_Name(S._Target), {}}});
+        };
+        AddNamedStep(State, [MakePartial](FState& S) { ApplyNamed(S, MakePartial(S, {{S._Item}})); });
+        AddNamedSyncsConsumed(*this, State);
+        AddNamedStep(State, [this, MakePartial](FState& S)
+        {
+            TestEqual(TEXT("The retry still waits"),
+                ApplyNamed(S, MakePartial(S, {{S._Item}})), ECk_Persistence_ApplyResult::NotReady);
+            TestTrue(TEXT("A retry of the consumed snapshot queues no sync"),
+                NOT HasPendingSync(S, S._Source) && NOT HasPendingSync(S, S._Target));
+
+            const auto Grown = MakePartial(S, {{S._Item}, {S._SecondaryItem, FIntPoint{1, 0}}});
+            for (auto Attempt = 0; Attempt < 2; ++Attempt)
+            {
+                ApplyNamed(S, Grown);
+                TestTrue(TEXT("A retry of a queued snapshot keeps its earliest previous"),
+                    IsQueued(S, S._Source, {S._Item, S._SecondaryItem}, {S._Item}) && NOT HasPendingSync(S, S._Target));
+            }
+        });
+        AddNamedSyncsConsumed(*this, State);
+        AddNamedStep(State, [this](FState& S)
+        {
+            TestTrue(TEXT("Only the two real changes were published"),
+                S._SourceListener->_Deltas.Num() == 2 && S._TargetListener->_Deltas.IsEmpty());
+        });
+    });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotStructuralFaultTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.StructuralFaultRejectsDespiteUnresolvedEntry",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotStructuralFaultTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    AddExpectedError(TEXT("Inventory named snapshot repeats an item identity"), EAutomationExpectedErrorFlags::Contains, 4);
+    AddExpectedError(TEXT("Inventory named snapshot has an invalid or repeated inventory name"), EAutomationExpectedErrorFlags::Contains, 4);
+    AddNamedCases(*this, {false, true}, [this](const TSharedRef<FState>& State)
+    {
+        AddNamedStep(State, [this](FState& S)
+        {
+            const auto DuplicateItem = MakeNamedRows(S, {
+                {Get_Name(S._Source), {{FCk_Handle_Item{}}, {S._Item}}},
+                {Get_Name(S._Target), {{S._Item, FIntPoint{2, 2}}}}});
+            TestEqual(TEXT("A repeated item rejects the batch"),
+                ApplyNamed(S, DuplicateItem), ECk_Persistence_ApplyResult::Rejected);
+            const auto DuplicateName = MakeNamedRows(S, {
+                {Get_Name(S._Source), {{FCk_Handle_Item{}}, {S._Item}}},
+                {Get_Name(S._Source), {{S._SecondaryItem, FIntPoint{2, 2}}}}});
+            TestEqual(TEXT("A repeated inventory name rejects the batch"),
+                ApplyNamed(S, DuplicateName), ECk_Persistence_ApplyResult::Rejected);
+            TestTrue(TEXT("A rejected batch stages nothing"),
+                NOT HasPendingSync(S, S._Source) && NOT HasPendingSync(S, S._Target));
+        });
+    });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotDescriptionTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.DescriptionNamesWhatItWaitsOn",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotDescriptionTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    AddNamedCases(*this, {false, true}, [this](const TSharedRef<FState>& State)
+    {
+        AddNamedStep(State, [this](FState& S)
+        {
+            const auto Describe = [&S](const TArray<FNamedRow>& Rows)
+            { return Get_NamedHandler(S).DescribeNotReady(S._SourceOwner, MakeNamedRows(S, Rows)); };
+
+            TestEqual(TEXT("An unresolved entry is named by inventory, index and reason"),
+                Describe({
+                    {Get_Name(S._Source), {{S._Item}, {FCk_Handle_Item{}}, {FCk_Handle_Item{}}}},
+                    {Get_Name(S._Target), {{S._SecondaryItem, FIntPoint{2, 2}}}}}),
+                FString::Printf(TEXT("inventory [%s] entry index [1] of [3] entries: item reference unresolved "
+                    "(also waiting: [1] more entries, [0] more inventories; applied [2] entries in [2] inventories)"),
+                    *Get_Name(S._Source).ToString()));
+
+            const auto Uncomposed = TAG_Inventory_AutoTest_Net_SharedOwner_DataOnly_Late.GetTag();
+            TestEqual(TEXT("An uncomposed inventory is named with its reason"),
+                Describe({
+                    {Uncomposed, {{S._Item}}},
+                    {Get_Name(S._Source), {{S._SecondaryItem}, {FCk_Handle_Item{}}}},
+                    {Get_Name(S._Target), {}}}),
+                FString::Printf(TEXT("inventory [%s]: inventory not composed on this client "
+                    "(also waiting: [1] more entries, [0] more inventories; applied [1] entries in [2] inventories)"),
+                    *Uncomposed.ToString()));
+        });
+    });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotCellSwapTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.Spatial_CellSwapApplies",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotCellSwapTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    AddNamedCases(*this, {true}, [this](const TSharedRef<FState>& State)
+    {
+        AddNamedStep(State, [](FState& S)
+        { ApplyNamed(S, MakeNamedRows(S, {{Get_Name(S._Source), {{S._Item}, {S._SecondaryItem, FIntPoint{1, 0}}}}})); });
+        AddNamedSyncsConsumed(*this, State);
+        AddNamedStep(State, [](FState& S)
+        { ApplyNamed(S, MakeNamedRows(S, {{Get_Name(S._Source), {{S._Item, FIntPoint{1, 0}}, {S._SecondaryItem}}}})); });
+        AddNamedSyncsConsumed(*this, State);
+        AddNamedStep(State, [this](FState& S)
+        {
+            const auto Source = UCk_Utils_Inventory_Spatial_UE::CastChecked(S._Source);
+            TestTrue(TEXT("Each cell holds the item the snapshot put there"),
+                UCk_Utils_Inventory_Spatial_UE::Get_ItemAtCoordinate(Source, FIntPoint{1, 0}) == S._Item
+                && UCk_Utils_Inventory_Spatial_UE::Get_ItemAtCoordinate(Source, FIntPoint{0, 0}) == S._SecondaryItem);
+            TestTrue(TEXT("Each item reads its new anchor"),
+                UCk_Utils_Inventory_Spatial_UE::Get_ItemPlacementCoordinate(Source, S._Item) == FIntPoint{1, 0}
+                && UCk_Utils_Inventory_Spatial_UE::Get_ItemPlacementCoordinate(Source, S._SecondaryItem) == FIntPoint{0, 0});
+            TestEqual(TEXT("A move inside one inventory publishes no items delta"), S._SourceListener->_Deltas.Num(), 1);
+        });
+    });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotRotationTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.Spatial_RotationChangeApplies",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotRotationTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    AddNamedCases(*this, {true}, [this](const TSharedRef<FState>& State)
+    {
+        AddNamedStep(State, [](FState& S)
+        { ApplyNamed(S, MakeNamedRows(S, {{Get_Name(S._Source), {{S._Item}}}})); });
+        AddNamedSyncsConsumed(*this, State);
+        AddNamedStep(State, [](FState& S)
+        {
+            ApplyNamed(S, MakeNamedRows(S, {{Get_Name(S._Source),
+                {{S._Item, FIntPoint{0, 0}, ECk_CardinalRotation::Quarter}}}}));
+        });
+        AddNamedSyncsConsumed(*this, State);
+        AddNamedStep(State, [this](FState& S)
+        {
+            const auto Source = UCk_Utils_Inventory_Spatial_UE::CastChecked(S._Source);
+            TestTrue(TEXT("The item keeps its cell and reads the new rotation"),
+                UCk_Utils_Inventory_Spatial_UE::Get_ItemAtCoordinate(Source, FIntPoint{0, 0}) == S._Item
+                && UCk_Utils_Inventory_Spatial_UE::Get_ItemPlacementRotation(S._Item) == ECk_CardinalRotation::Quarter);
+        });
+    });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCkInventoryNamedSnapshotReclaimedHeldItemTest,
+    "Ck.Inventory.Net.NamedSiblingSnapshots.ReclaimedHeldItemIsRemoved",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+auto FCkInventoryNamedSnapshotReclaimedHeldItemTest::RunTest(const FString&) -> bool
+{
+    using namespace ck_test_inventory_sync;
+    AddNamedCases(*this, {false, true}, [this](const TSharedRef<FState>& State)
+    {
+        AddNamedStep(State, [](FState& S)
+        { ApplyNamed(S, MakeNamedRows(S, {{Get_Name(S._Source), {{S._Item}, {S._SecondaryItem, FIntPoint{1, 0}}}}})); });
+        AddNamedSyncsConsumed(*this, State);
+        AddNamedStep(State, [](FState& S)
+        {
+            auto Item = S._Item.ConvertToHandle();
+            UCk_Utils_EntityLifetime_UE::Request_DestroyEntity(Item);
+        });
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this,
+            FCk_NetAutoTest_Condition::CreateLambda([State]
+            { return ck::Is_NOT_Valid(State->_Item.ConvertToHandle(), ck::IsValid_Policy_IncludePendingKill{}); }),
+            WaitSeconds, TEXT("The held item's client entity is reclaimed")));
+        AddNamedStep(State, [this](FState& S)
+        {
+            const auto StillNamed = MakeNamedRows(S, {{Get_Name(S._Source), {{S._Item}, {S._SecondaryItem, FIntPoint{1, 0}}}}});
+            TestEqual(TEXT("A snapshot still naming the dead item waits"),
+                ApplyNamed(S, StillNamed), ECk_Persistence_ApplyResult::NotReady);
+            TestTrue(TEXT("The dead item is staged as a removal"),
+                IsQueued(S, S._Source, {S._SecondaryItem}, {S._Item, S._SecondaryItem}));
+        });
+        AddNamedSyncsConsumed(*this, State);
+        AddNamedStep(State, [this](FState& S)
+        {
+            TestTrue(TEXT("Only the live item stays in the record"),
+                UCk_Utils_Inventory_UE::RecordOfInventoryItems_Utils::Get_Entries(S._Source) == TArray<FCk_Handle_Item>{S._SecondaryItem});
+        });
+    });
     return true;
 }
 
