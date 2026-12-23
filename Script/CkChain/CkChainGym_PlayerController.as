@@ -296,7 +296,7 @@ class ACk_ChainGym_PlayerController : ACk_Gym_Base_PlayerController
         auto Target = _Fixtures[InIndex].Origin;
         auto Eye = Target + FVector(1500.0, -1700.0, 1400.0);
         Pawn.SetActorLocation(Eye);
-        SetControlRotation((Target - Eye).Rotation());
+        SetControlRotation((Target - Eye).ToOrientationRotator());
     }
 
     UFUNCTION(Exec)

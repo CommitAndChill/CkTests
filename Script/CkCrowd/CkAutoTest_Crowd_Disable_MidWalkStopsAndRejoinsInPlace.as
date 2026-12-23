@@ -182,7 +182,7 @@ class UCk_AutoTest_Crowd_Disable_MidWalkStopsAndRejoinsInPlace : UCk_AutoTest_Ba
         auto AgentEntity = utils_entity_lifetime::Request_CreateEntity(InOwner);
         AgentEntity.Set_DebugName(InDebugName);
 
-        const auto Rot = (Goal - InSpawn).Rotation();
+        const auto Rot = (Goal - InSpawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity, FTransform(Rot, InSpawn, FVector::OneVector),
             ECk_Replication::DoesNotReplicate);
         auto Agent = utils_crowd_agent::Add(AgentTransform, Params);

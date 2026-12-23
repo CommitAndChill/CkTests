@@ -221,7 +221,7 @@ class UCk_AutoTest_Crowd_GroundNav_OneProviderPerEpisode : UCk_AutoTest_Base
         _AgentEntity = utils_entity_lifetime::Request_CreateEntity(_SelfHandle);
         _AgentEntity.Set_DebugName(n"GroundNav_OneProviderPerEpisode_Walker");
 
-        const auto Rot = (Get_GoalA() - Spawn).Rotation();
+        const auto Rot = (Get_GoalA() - Spawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(_AgentEntity,
             FTransform(Rot, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
 

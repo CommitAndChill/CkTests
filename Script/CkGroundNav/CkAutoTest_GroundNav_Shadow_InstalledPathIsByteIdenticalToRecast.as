@@ -460,7 +460,7 @@ class UCk_AutoTest_GroundNav_Shadow_InstalledPathIsByteIdenticalToRecast : UCk_A
         _AgentEntity = utils_entity_lifetime::Request_CreateEntity(_SelfHandle);
         _AgentEntity.Set_DebugName(n"Shadow_ByteIdentical_Planner");
 
-        const auto Rot = (Goal - Spawn).Rotation();
+        const auto Rot = (Goal - Spawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(_AgentEntity,
             FTransform(Rot, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
 

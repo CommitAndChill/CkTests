@@ -328,7 +328,7 @@ class ACk_RuntimeMeshGym_PlayerController : ACk_Gym_Base_PlayerController
         const auto LookDirection = FRotator(Pitch, Yaw, 0.0).Vector();
         const auto Eye = Target - LookDirection * Distance;
         Pawn.SetActorLocation(Eye);
-        SetControlRotation((Target - Eye).Rotation());
+        SetControlRotation((Target - Eye).ToOrientationRotator());
     }
 
     private void Set_Focus(int32 InFocus)

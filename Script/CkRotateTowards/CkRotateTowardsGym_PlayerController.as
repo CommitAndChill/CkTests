@@ -213,7 +213,7 @@ class ACk_RotateTowardsGym_PlayerController : ACk_Gym_Base_PlayerController
         auto Target = _Fixtures[InIndex].Origin + FVector(200.0, 0.0, 0.0);
         auto Eye = Target + FVector(-700.0, -900.0, 650.0);
         Pawn.SetActorLocation(Eye);
-        SetControlRotation((Target - Eye).Rotation());
+        SetControlRotation((Target - Eye).ToOrientationRotator());
     }
 
     UFUNCTION(Exec)

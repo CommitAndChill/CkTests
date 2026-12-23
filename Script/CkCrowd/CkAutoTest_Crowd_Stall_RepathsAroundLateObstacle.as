@@ -272,7 +272,7 @@ class UCk_AutoTest_Crowd_Stall_RepathsAroundLateObstacle : UCk_AutoTest_Base
         auto AgentEntity = utils_entity_lifetime::Request_CreateEntity(InOwner);
         AgentEntity.Set_DebugName(n"StallRepath_Walker");
 
-        const auto Rot = (Goal - Spawn).Rotation();
+        const auto Rot = (Goal - Spawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity,
             FTransform(Rot, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         _Agent = utils_crowd_agent::Add(AgentTransform, Params);

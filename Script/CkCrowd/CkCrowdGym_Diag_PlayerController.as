@@ -307,7 +307,7 @@ class ACk_CrowdGym_Diag_PlayerController : ACk_Gym_Base_PlayerController
         // (~30-45 deg tilt) since FaceAngle's per-tick yaw lerp can't correct pitch.
         const auto LookDir   = TargetLoc - SpawnLoc;
         const auto PlanarDir = FVector(LookDir.X, LookDir.Y, 0.0);
-        const auto Rot       = PlanarDir.GetSafeNormal().Rotation();
+        const auto Rot       = PlanarDir.GetSafeNormal().ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity, FTransform(Rot, SpawnLoc, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         auto Agent = utils_crowd_agent::Add(AgentTransform, Params);
 

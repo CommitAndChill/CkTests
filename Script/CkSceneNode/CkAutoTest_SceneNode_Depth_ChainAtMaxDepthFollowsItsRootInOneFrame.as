@@ -152,11 +152,11 @@ class UCk_AutoTest_SceneNode_Depth_ChainAtMaxDepthFollowsItsRootInOneFrame : UCk
 
     private FTransform Get_ExpectedLeafWorld(const FTransform& InRootWorld) const
     {
-        auto World = InRootWorld;
+        auto LinkWorld = InRootWorld;
         for (int32 Index = 0; Index < _Nodes.Num(); ++Index)
-        { World = Get_LinkLocal() * World; }
+        { LinkWorld = Get_LinkLocal() * LinkWorld; }
 
-        return World;
+        return LinkWorld;
     }
 
     UFUNCTION()

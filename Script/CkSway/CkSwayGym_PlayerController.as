@@ -215,7 +215,7 @@ class ACk_SwayGym_PlayerController : ACk_Gym_Base_PlayerController
         auto Target = _Fixtures[InIndex].Origin;
         auto Eye = Target + FVector(-700.0, -900.0, 450.0);
         Pawn.SetActorLocation(Eye);
-        SetControlRotation((Target - Eye).Rotation());
+        SetControlRotation((Target - Eye).ToOrientationRotator());
     }
 
     UFUNCTION(Exec)

@@ -365,7 +365,7 @@ class UCk_AutoTest_GroundNav_Rebuild_InvalidatesWalkingRouteExactlyOnce : UCk_Au
         _AgentEntity = utils_entity_lifetime::Request_CreateEntity(_SelfHandle);
         _AgentEntity.Set_DebugName(n"GroundNav_RebuildReplan_Walker");
 
-        const auto Rot = (Goal - Spawn).Rotation();
+        const auto Rot = (Goal - Spawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(_AgentEntity,
             FTransform(Rot, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
 
