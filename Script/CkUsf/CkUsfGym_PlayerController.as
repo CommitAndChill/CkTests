@@ -337,6 +337,6 @@ class ACk_UsfGym_PlayerController : ACk_Gym_Base_PlayerController
         const auto Distance = Math::Max(180.0, Math::Max(Extent.X, Math::Max(Extent.Y, Extent.Z)) * 2.6);
         auto Eye = Target + FVector(-Distance, 0.0, Extent.Z * 0.3);
         Pawn.SetActorLocation(Eye);
-        SetControlRotation((Target - Eye).Rotation());
+        SetControlRotation((Target - Eye).ToOrientationRotator());
     }
 }

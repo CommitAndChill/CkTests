@@ -432,7 +432,7 @@ class UCk_AutoTest_GroundNav_Shadow_CountersMoveOnAShadowRun : UCk_AutoTest_Base
             auto AgentEntity = utils_entity_lifetime::Request_CreateEntity(_SelfHandle);
             AgentEntity.Set_DebugName(n"Shadow_Counters_Planner");
 
-            const auto Rot = (Goal - Spawn).Rotation();
+            const auto Rot = (Goal - Spawn).ToOrientationRotator();
             auto AgentTransform = utils_transform::Add(AgentEntity,
                 FTransform(Rot, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
 

@@ -156,8 +156,8 @@ class UCk_AutoTest_SceneNode_LayerCostPerf : UCk_AutoTest_Base
 
         const auto Count = Sorted.Num();
         const auto Avg = Sum / float64(Count);
-        const auto Median = Sorted[Count / 2];
-        const auto P90 = Sorted[Math::Min(Count - 1, (Count * 9) / 10)];
+        const auto Median = Sorted[Math::IntegerDivisionTrunc(Count, 2)];
+        const auto P90 = Sorted[Math::Min(Count - 1, Math::IntegerDivisionTrunc(Count * 9, 10))];
         const auto Max = Sorted.Last();
         const auto FrameAvgMs = (_FrameSecondsSum / float32(_FrameCount)) * 1000.0f;
 

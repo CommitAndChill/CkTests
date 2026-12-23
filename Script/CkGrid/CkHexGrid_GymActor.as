@@ -194,13 +194,13 @@ class ACk_HexBoardGym_Controller : ACk_Gym_Base_PlayerController
         if (_Saved)
         {
             bool Disabled = false;
-            FGameplayTagContainer Tags;
-            if (!Cell.TryGet_IsDisabled(Disabled) || !Cell.TryGet_Tags(Tags))
+            FGameplayTagContainer CellTags;
+            if (!Cell.TryGet_IsDisabled(Disabled) || !Cell.TryGet_Tags(CellTags))
             { _CellState = "Cell state unavailable"; }
             else
             {
                 auto TagNames = "";
-                for (auto Tag : Tags.GameplayTags)
+                for (auto Tag : CellTags.GameplayTags)
                 { TagNames = TagNames.IsEmpty() ? f"{Tag}" : f"{TagNames}, {Tag}"; }
                 if (TagNames.IsEmpty()) { TagNames = "none"; }
                 auto EnabledLabel = Disabled ? "Disabled" : "Enabled";

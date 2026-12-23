@@ -32,7 +32,7 @@ class ACk_HexPersistenceGym_Controller : ACk_Gym_Base_PlayerController
         _StartedStations = true;
         // The base creates the controller's bridge and station entities. These ordinary world spawns
         // must happen after the load releases its rebuild hold, not during the new world's BeginPlay.
-        Super::BeginPlay();
+        InitializeGymBridge();
     }
 
     TArray<FCkGym_Station_SpawnParams_Payload> Get_RequiredStations() override

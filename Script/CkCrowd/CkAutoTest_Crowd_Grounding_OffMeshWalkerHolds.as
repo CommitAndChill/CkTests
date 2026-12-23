@@ -417,7 +417,7 @@ class UCk_AutoTest_Crowd_Grounding_OffMeshWalkerHolds : UCk_AutoTest_Base
         auto AgentEntity = utils_entity_lifetime::Request_CreateEntity(LocalHandle);
         AgentEntity.Set_DebugName(n"OffMeshWalkerHolds_Walker");
 
-        const auto Rot = (_GoalLocation - _SpawnLocation).Rotation();
+        const auto Rot = (_GoalLocation - _SpawnLocation).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity,
             FTransform(Rot, _SpawnLocation, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         _AgentTransform = AgentTransform;

@@ -441,7 +441,7 @@ class UCk_AutoTest_Crowd_BunchUp_SettlesAtSharedGoal : UCk_AutoTest_Base
         auto AgentEntity = utils_entity_lifetime::Request_CreateEntity(InOwner);
         AgentEntity.Set_DebugName(InDebugName);
 
-        const auto Rot = (Centre - InSpawn).Rotation();
+        const auto Rot = (Centre - InSpawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity, FTransform(Rot, InSpawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         auto Agent = utils_crowd_agent::Add(AgentTransform, Params);
 

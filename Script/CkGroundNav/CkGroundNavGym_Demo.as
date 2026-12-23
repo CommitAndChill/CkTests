@@ -75,7 +75,7 @@ struct FCkGroundNavDemo_Walker
         auto Entity = utils_entity_lifetime::Request_CreateEntity(InOwner);
         Entity.Set_DebugName(InDebugName);
 
-        FRotator Facing = FRotator(0.0, (InPostB - InPostA).Rotation().Yaw, 0.0);
+        FRotator Facing = FRotator(0.0, (InPostB - InPostA).ToOrientationRotator().Yaw, 0.0);
 
         auto Transform = utils_transform::Add(Entity,
             FTransform(Facing, InPostA, FVector::OneVector),

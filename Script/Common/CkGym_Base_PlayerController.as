@@ -29,6 +29,11 @@ class ACk_Gym_Base_PlayerController : ACk_PlayerController_UE
     void BeginPlay()
     {
         auto _CkPerfScope = ck::ScopedStat();
+        InitializeGymBridge();
+    }
+
+    protected void InitializeGymBridge()
+    {
         EntityBridge.Promise_OnEntityReady(FCk_Delegate_EntityBridge_OnEntityReady(this, n"OnGymBaseEntityReady"));
         EntityBridge.Request_SpawnLinkedEntity(UCk_Gym_Base_PlayerController_EntityScript);
     }

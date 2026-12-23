@@ -764,7 +764,7 @@ class ACk_PlaygroundGym_Pawn : ACk_Gym_Base_Pawn
         if (ToAim.IsNearlyZero())
         { return; }
 
-        SetActorRotation(FRotator(0.0, ToAim.Rotation().Yaw, 0.0));
+        SetActorRotation(FRotator(0.0, ToAim.ToOrientationRotator().Yaw, 0.0));
     }
 
     private void DoAdvance_BindingSelfCheck(float32 InDeltaSeconds)

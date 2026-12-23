@@ -389,7 +389,7 @@ class ACk_RuntimeConvexGym_PlayerController : ACk_Gym_Base_PlayerController
             Eye = Target + FVector(520.0, -420.0, 260.0);
         }
         Pawn.SetActorLocation(Eye);
-        SetControlRotation((Target - Eye).Rotation());
+        SetControlRotation((Target - Eye).ToOrientationRotator());
     }
 
     void Request_ToggleJoltDraw()

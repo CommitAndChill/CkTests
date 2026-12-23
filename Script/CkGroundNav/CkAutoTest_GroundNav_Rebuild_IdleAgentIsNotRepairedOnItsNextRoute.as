@@ -406,7 +406,7 @@ class UCk_AutoTest_GroundNav_Rebuild_IdleAgentIsNotRepairedOnItsNextRoute : UCk_
         _AgentEntity = utils_entity_lifetime::Request_CreateEntity(_SelfHandle);
         _AgentEntity.Set_DebugName(n"GroundNav_IdleRebuild_Walker");
 
-        const auto Rot = (NearGoal - Spawn).Rotation();
+        const auto Rot = (NearGoal - Spawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(_AgentEntity,
             FTransform(Rot, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
 

@@ -255,7 +255,7 @@ class UCk_AutoTest_Crowd_SteeringPerf : UCk_AutoTest_Base
     {
         auto Params = FCk_CrowdAgent_Spec(42.0f, 192.0f);
         auto AgentEntity = utils_entity_lifetime::Request_CreateEntity(InOwner);
-        const auto Rot = (InTarget - InSpawn).Rotation();
+        const auto Rot = (InTarget - InSpawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity, FTransform(Rot, InSpawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         auto Agent = utils_crowd_agent::Add(AgentTransform, Params);
         utils_velocity::Add(AgentEntity, FCk_Velocity_Spec(ECk_LocalWorld::World, FVector::ZeroVector), ECk_Replication::DoesNotReplicate);

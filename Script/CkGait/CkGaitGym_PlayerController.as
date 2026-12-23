@@ -165,7 +165,7 @@ class ACk_GaitGym_PlayerController : ACk_Gym_Base_PlayerController
         auto Target = _Fixture.Origin + FVector(0.0, 0.0, 80.0);
         auto Eye = Target + FVector(-300.0, -400.0, 150.0);
         Pawn.SetActorLocation(Eye);
-        SetControlRotation((Target - Eye).Rotation());
+        SetControlRotation((Target - Eye).ToOrientationRotator());
     }
 
     UFUNCTION(Exec)

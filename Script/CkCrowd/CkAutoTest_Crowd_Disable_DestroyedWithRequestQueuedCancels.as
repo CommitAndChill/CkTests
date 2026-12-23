@@ -60,7 +60,7 @@ class UCk_AutoTest_Crowd_Disable_DestroyedWithRequestQueuedCancels : UCk_AutoTes
         _AgentEntity.Set_DebugName(n"DestroyedWhileDisabled_Agent");
 
         auto AgentTransform = utils_transform::Add(_AgentEntity,
-            FTransform(Facing.Rotation(), Spawn, FVector::OneVector),
+            FTransform(Facing.ToOrientationRotator(), Spawn, FVector::OneVector),
             ECk_Replication::DoesNotReplicate);
         _Agent = utils_crowd_agent::Add(AgentTransform, FCk_CrowdAgent_Spec(42.0f, 192.0f));
         utils_velocity::Add(_AgentEntity,

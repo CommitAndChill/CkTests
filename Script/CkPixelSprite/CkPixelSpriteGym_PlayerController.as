@@ -267,7 +267,7 @@ class ACk_PixelSpriteGym_PlayerController : ACk_Gym_Base_PlayerController
         auto Target = _StationCenters[InIndex] + FVector(-100.0f, 0.0f, 130.0f);
         auto Eye = Target + FVector(-500.0f, InIndex == 2 ? 180.0f : 0.0f, 70.0f);
         Pawn.SetActorLocation(Eye);
-        SetControlRotation((Target - Eye).Rotation());
+        SetControlRotation((Target - Eye).ToOrientationRotator());
     }
 
     FString Get_ControlPanelTitle() override { return "PIXEL SPRITE"; }
