@@ -1,5 +1,6 @@
 // An inventory snapshot that names an item the client cannot resolve yet must converge once the item arrives, and must
 // not hold back the owner's other inventories meanwhile. U's driver lives on a cullable actor, X is an ordinary item.
+// Every drop of the unresolved snapshot must also leave its own log line: a packaged build prints the ensure once.
 //
 // Surface in Session Frontend: Ck.Inventory.Net.UnresolvedItem.*
 
@@ -22,6 +23,7 @@
 #include "CkEcs/Net/ReplicatedFragmentContainer/CkReplicatedFragmentContainer.h"
 
 #include "CkInventory/Inventory/CkInventory_Utils.h"
+#include "CkInventory/Inventory/DataOnly/CkInventory_DataOnly_Fragment_Data.h"
 #include "CkInventory/Item/CkItem_Definition.h"
 #include "CkInventory/Item/CkItem_Utils.h"
 
@@ -44,10 +46,12 @@ namespace ck_inventory_net_unresolved_item
     inline constexpr auto ResolvableItemDefinition = TEXT("/Script/AngelscriptAssets.ItemDef_InvGym_Key");
 
     inline constexpr auto NeverAppliedEnsureText = TEXT("was never applied");
+    inline constexpr auto DropLineTag = TEXT("[RepFragmentDrop]");
 
     inline constexpr auto BuildSeconds = 10.0;
     inline constexpr auto ConvergeSeconds = 10.0;
     inline constexpr auto DropHoldSeconds = 7.0;
+    inline constexpr auto DropSeconds = 20.0;
     inline constexpr auto SiblingSeconds = 9.0;
     inline constexpr auto HostHoldFrames = 180;
 
@@ -93,6 +97,13 @@ namespace ck_inventory_net_unresolved_item
             return FString::Join(_Ensures, TEXT(" | "));
         }
 
+        auto Get_DropLines() const -> TArray<FString>
+        {
+            GLog->FlushThreadedLogs();
+            const auto Lock = FScopeLock{&_Mutex};
+            return _DropLines;
+        }
+
         auto CanBeUsedOnAnyThread() const -> bool override
         {
             return true;
@@ -105,12 +116,19 @@ namespace ck_inventory_net_unresolved_item
 
     protected:
         // The editor's message-log mirror repeats an ensure under CkEnsures; the CkEnsure entry is the one per occurrence.
-        auto Serialize(const TCHAR* InText, ELogVerbosity::Type, const FName& InCategory) -> void override
+        auto Serialize(const TCHAR* InText, ELogVerbosity::Type InVerbosity, const FName& InCategory) -> void override
         {
             if (InText != nullptr && InCategory == FName{TEXT("CkEnsure")} && FCString::Strstr(InText, NeverAppliedEnsureText) != nullptr)
             {
                 const auto Lock = FScopeLock{&_Mutex};
                 _Ensures.Emplace(InText);
+            }
+
+            if (InText != nullptr && (InVerbosity & ELogVerbosity::VerbosityMask) == ELogVerbosity::Display
+                && FCString::Strstr(InText, DropLineTag) != nullptr)
+            {
+                const auto Lock = FScopeLock{&_Mutex};
+                _DropLines.Emplace(InText);
             }
         }
 
@@ -118,6 +136,7 @@ namespace ck_inventory_net_unresolved_item
         bool _IsRegistered = false;
         mutable FCriticalSection _Mutex;
         TArray<FString> _Ensures;
+        TArray<FString> _DropLines;
     };
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -720,6 +739,75 @@ bool FCkInventoryNet_UnresolvedItem_HostNeverRearmsItsOwnEntry::RunTest(const FS
             return true;
         }),
         TEXT("host: no replicated fragment entry is pending on the inventory owner")));
+
+    Add_End(this, State);
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkInventoryNet_UnresolvedItem_EveryDropLogsItsOwnLine,
+    "Ck.Inventory.Net.UnresolvedItem.EveryDropLogsItsOwnLine",
+    ck_inventory_net_unresolved_item::TestFlags)
+
+bool FCkInventoryNet_UnresolvedItem_EveryDropLogsItsOwnLine::RunTest(const FString& Parameters)
+{
+    using namespace ck_inventory_net_unresolved_item;
+
+    const auto State = MakeShared<FState>();
+    constexpr auto InRange = false;
+    Add_StartWithUInA(this, State, InRange);
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this,
+        FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool { return State->Watch.Get_NumEnsures() >= 1; }),
+        DropSeconds, TEXT("client: the owner's snapshot is dropped a first time")));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnClient(0,
+        FCk_NetAutoTest_ServerAction::CreateLambda([this](UWorld* InClient) -> void
+        {
+            auto Owner = UCk_Utils_EntityBridge_UE::TryGet_Entity(Get_Subject(InClient));
+            if (ck::Is_NOT_Valid(Owner)
+                || NOT UCk_Utils_Net_UE::TryReapplyContainerFragment<FCk_RepData_Inventory_DataOnly_NamedItems>(Owner))
+            { AddError(TEXT("client: the dropped snapshot could not be made pending again")); }
+        })));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(this,
+        FCk_NetAutoTest_Condition::CreateLambda([State]() -> bool { return State->Watch.Get_NumEnsures() >= 2; }),
+        DropSeconds, TEXT("client: the owner's snapshot is dropped a second time")));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+        {
+            const auto Fragment = FString::Printf(TEXT("fragment=[%s]"),
+                *FCk_RepData_Inventory_DataOnly_NamedItems::StaticStruct()->GetName());
+            const auto Script = FString::Printf(TEXT("script=[%s]"),
+                *UCk_AutoTest_NetSubject_SharedOwnerInventoriesEntityScript_UE::StaticClass()->GetName());
+            const auto Inventory = TAG_Inventory_AutoTest_Net_SharedOwner_DataOnly_A.GetTag().ToString();
+
+            const auto Lines = State->Watch.Get_DropLines().FilterByPredicate(
+                [&](const FString& InLine) { return InLine.Contains(Fragment); });
+            const auto Seen = FString::Join(Lines, TEXT(" | "));
+
+            Report(this, Lines.Num() == 2, FString::Printf(
+                TEXT("two drops (%d ensures) should each log one Display line with %s and %s; seen %d: %s"),
+                State->Watch.Get_NumEnsures(), DropLineTag, *Fragment, Lines.Num(), *Seen));
+
+            for (auto Index = 0; Index < Lines.Num(); ++Index)
+            {
+                Report(this, Lines[Index].Contains(FString::Printf(TEXT("count=[%d]"), Index + 1)),
+                    FString::Printf(TEXT("drop line %d should carry count=[%d]: %s"), Index + 1, Index + 1, *Lines[Index]));
+
+                Report(this, Lines[Index].Contains(TEXT("reason=[waiting on")) && Lines[Index].Contains(Inventory)
+                        && Lines[Index].Contains(TEXT("item reference unresolved")), FString::Printf(
+                    TEXT("drop line %d should name inventory [%s] and its unresolved item: %s"), Index + 1, *Inventory, *Lines[Index]));
+
+                Report(this, Lines[Index].Contains(Script),
+                    FString::Printf(TEXT("drop line %d should carry %s: %s"), Index + 1, *Script, *Lines[Index]));
+            }
+            return true;
+        }),
+        TEXT("client: every drop logs its own line")));
 
     Add_End(this, State);
     return true;
