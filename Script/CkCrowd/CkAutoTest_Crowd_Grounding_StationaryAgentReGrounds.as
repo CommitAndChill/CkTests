@@ -367,7 +367,7 @@ class UCk_AutoTest_Crowd_Grounding_StationaryAgentReGrounds : UCk_AutoTest_Base
         AgentEntity.Set_DebugName(InDebugName);
 
         const auto LookDir = Centre - InSpawn;
-        const auto Rot = FVector(LookDir.X, LookDir.Y, 0.0).GetSafeNormal().Rotation();
+        const auto Rot = FVector(LookDir.X, LookDir.Y, 0.0).GetSafeNormal().ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity,
             FTransform(Rot, InSpawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         auto Agent = utils_crowd_agent::Add(AgentTransform, Params);

@@ -446,7 +446,7 @@ class UCk_AutoTest_Crowd_OffPath_TeleportRepaths : UCk_AutoTest_Base
         auto AgentEntity = utils_entity_lifetime::Request_CreateEntity(InOwner);
         AgentEntity.Set_DebugName(n"OffPathTeleport_Walker");
 
-        const auto Rot = (Goal - _SpawnLocation).Rotation();
+        const auto Rot = (Goal - _SpawnLocation).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity,
             FTransform(Rot, _SpawnLocation, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         _AgentTransform = AgentTransform;

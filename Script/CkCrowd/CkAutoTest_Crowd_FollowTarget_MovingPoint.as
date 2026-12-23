@@ -58,7 +58,7 @@ class UCk_AutoTest_Crowd_FollowTarget_MovingPoint : UCk_AutoTest_Base
         // This entity IS the chasing agent - spawned facing its target.
         LocalHandle.Set_DebugName(n"FollowTarget_Chaser");
         auto AgentTransform = utils_transform::Add(LocalHandle,
-            FTransform((TargetStart - AgentSpawn).Rotation(), AgentSpawn, FVector::OneVector),
+            FTransform((TargetStart - AgentSpawn).ToOrientationRotator(), AgentSpawn, FVector::OneVector),
             ECk_Replication::DoesNotReplicate);
 
         utils_nav::Request_NavigationRebuild_ForTesting(LocalHandle);

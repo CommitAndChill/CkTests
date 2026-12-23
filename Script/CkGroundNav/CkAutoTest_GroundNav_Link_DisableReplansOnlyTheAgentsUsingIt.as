@@ -402,7 +402,7 @@ class UCk_AutoTest_GroundNav_Link_DisableReplansOnlyTheAgentsUsingIt : UCk_AutoT
         _AEntity.Set_DebugName(n"GroundNav_LinkInvalidation_Crosser");
 
         auto ATransform = utils_transform::Add(_AEntity,
-            FTransform((AGoal - ASpawn).Rotation(), ASpawn, FVector::OneVector),
+            FTransform((AGoal - ASpawn).ToOrientationRotator(), ASpawn, FVector::OneVector),
             ECk_Replication::DoesNotReplicate);
 
         _AAgent = utils_crowd_agent::Add(ATransform,
@@ -429,7 +429,7 @@ class UCk_AutoTest_GroundNav_Link_DisableReplansOnlyTheAgentsUsingIt : UCk_AutoT
         _BEntity.Set_DebugName(n"GroundNav_LinkInvalidation_ErrandRunner");
 
         auto BTransform = utils_transform::Add(_BEntity,
-            FTransform((BGoal - BSpawn).Rotation(), BSpawn, FVector::OneVector),
+            FTransform((BGoal - BSpawn).ToOrientationRotator(), BSpawn, FVector::OneVector),
             ECk_Replication::DoesNotReplicate);
 
         // Slow on purpose: B has to still be mid-errand when the counters are read, or its zero

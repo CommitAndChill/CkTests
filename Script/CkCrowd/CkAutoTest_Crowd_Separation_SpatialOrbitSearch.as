@@ -144,7 +144,7 @@ class UCk_AutoTest_Crowd_Separation_SpatialOrbitSearch : UCk_AutoTest_Base
         auto AgentEntity = utils_entity_lifetime::Request_CreateEntity(InOwner);
         AgentEntity.Set_DebugName(InDebugName);
 
-        const auto Rotation = (Centre - InSpawn).Rotation();
+        const auto Rotation = (Centre - InSpawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity,
             FTransform(Rotation, InSpawn, FVector::OneVector),
             ECk_Replication::DoesNotReplicate);

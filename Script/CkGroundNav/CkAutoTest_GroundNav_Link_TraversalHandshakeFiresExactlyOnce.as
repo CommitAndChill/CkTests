@@ -494,7 +494,7 @@ class UCk_AutoTest_GroundNav_Link_TraversalHandshakeFiresExactlyOnce : UCk_AutoT
         _AgentEntity = utils_entity_lifetime::Request_CreateEntity(_SelfHandle);
         _AgentEntity.Set_DebugName(n"GroundNav_LinkHandshake_Walker");
 
-        const auto Rot = (Goal - Spawn).Rotation();
+        const auto Rot = (Goal - Spawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(_AgentEntity,
             FTransform(Rot, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
 

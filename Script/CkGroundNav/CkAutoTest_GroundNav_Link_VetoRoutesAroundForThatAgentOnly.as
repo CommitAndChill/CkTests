@@ -591,7 +591,7 @@ class UCk_AutoTest_GroundNav_Link_VetoRoutesAroundForThatAgentOnly : UCk_AutoTes
         Entity.Set_DebugName(InDebugName);
 
         auto EntityTransform = utils_transform::Add(Entity,
-            FTransform((Goal - Spawn).Rotation(), Spawn, FVector::OneVector),
+            FTransform((Goal - Spawn).ToOrientationRotator(), Spawn, FVector::OneVector),
             ECk_Replication::DoesNotReplicate);
 
         auto Agent = utils_crowd_agent::Add(EntityTransform, InParams);

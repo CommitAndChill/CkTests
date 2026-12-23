@@ -423,7 +423,7 @@ class UCk_AutoTest_Crowd_Steering_CornerRetirementKeepsAgentOnMesh : UCk_AutoTes
         AgentEntity.Set_DebugName(n"CornerRetirement_Walker");
 
         // Facing the wall's tip at spawn, so the first frames are not spent turning around.
-        const auto Rot = (FVector(WallMaxX, WallTipY, _FloorZ) - Spawn).Rotation();
+        const auto Rot = (FVector(WallMaxX, WallTipY, _FloorZ) - Spawn).ToOrientationRotator();
         auto AgentTransform = utils_transform::Add(AgentEntity,
             FTransform(Rot, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         _Agent = utils_crowd_agent::Add(AgentTransform, Params);

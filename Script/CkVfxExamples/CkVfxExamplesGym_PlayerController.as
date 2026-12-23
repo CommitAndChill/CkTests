@@ -526,7 +526,7 @@ class ACk_VfxExamplesGym_PlayerController : ACk_Gym_Base_PlayerController
         ViewPawn.SetActorLocation(Standpoint);
 
         auto Eye = Standpoint + FVector(0, 0, 60);
-        SetControlRotation((Focus - Eye).Rotation());
+        SetControlRotation((Focus - Eye).ToOrientationRotator());
     }
 
     private void Request_SpawnCkSide(FCk_VfxExamples_Pair InPair)

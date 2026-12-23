@@ -414,7 +414,7 @@ class UCk_AutoTest_Crowd_Facing_CalmWhilePressingBlockedGap : UCk_AutoTest_Base
 
         const auto Spawn = FVector(WalkerSpawnX, 0.0, _FloorZ + 100.0);
         const auto Goal = FVector(GoalX, 0.0, _FloorZ);
-        _Walker = Spawn_Agent(InOwner, Spawn, (Goal - Spawn).Rotation(), n"BlockedGap_Walker");
+        _Walker = Spawn_Agent(InOwner, Spawn, (Goal - Spawn).ToOrientationRotator(), n"BlockedGap_Walker");
 
         utils_crowd_agent::Request_MoveTo(_Walker, FCk_Request_CrowdAgent_MoveTo(Goal));
     }

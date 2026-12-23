@@ -220,7 +220,7 @@ class ACk_CrowdGym_Separation_PlayerController : ACk_Gym_Base_PlayerController
         // Yaw the spawn rotation toward the target so the forward cone starts already pointing
         // the right way (vs the default zero rotator which has the cone facing world +X).
         const auto ToTarget = (TargetLoc - SpawnLoc).GetSafeNormal();
-        const auto SpawnRot = ToTarget.Rotation();
+        const auto SpawnRot = ToTarget.ToOrientationRotator();
         const auto SpawnXform = FTransform(SpawnRot, SpawnLoc, FVector::OneVector);
         auto AgentTransform = utils_transform::Add(GenericAgent, SpawnXform, ECk_Replication::DoesNotReplicate);
         auto Agent = utils_crowd_agent::Add(AgentTransform, Params);

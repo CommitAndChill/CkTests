@@ -315,7 +315,7 @@ class ACk_CrowdGym_BunchUp_PlayerController : ACk_Gym_Base_PlayerController
         // cannot correct a pitch baked into the spawn rotation.
         const auto LookDir   = InTargetLoc - InSpawnLoc;
         const auto PlanarDir = FVector(LookDir.X, LookDir.Y, 0.0);
-        const auto Rot       = PlanarDir.GetSafeNormal().Rotation();
+        const auto Rot       = PlanarDir.GetSafeNormal().ToOrientationRotator();
 
         auto AgentTransform = utils_transform::Add(AgentEntity, FTransform(Rot, InSpawnLoc, FVector::OneVector), ECk_Replication::DoesNotReplicate);
         auto Agent = utils_crowd_agent::Add(AgentTransform, Params);

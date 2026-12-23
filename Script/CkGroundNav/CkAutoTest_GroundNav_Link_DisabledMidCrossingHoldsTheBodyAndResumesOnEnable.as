@@ -389,7 +389,7 @@ class UCk_AutoTest_GroundNav_Link_DisabledMidCrossingHoldsTheBodyAndResumesOnEna
 
         // YAW ONLY: a post standing higher than the spawn is a fact about the route, not about
         // which way the body faces.
-        const auto Facing = FRotator(0.0, (Goal - Spawn).Rotation().Yaw, 0.0);
+        const auto Facing = FRotator(0.0, (Goal - Spawn).ToOrientationRotator().Yaw, 0.0);
 
         auto AgentTransform = utils_transform::Add(_AgentEntity,
             FTransform(Facing, Spawn, FVector::OneVector), ECk_Replication::DoesNotReplicate);
