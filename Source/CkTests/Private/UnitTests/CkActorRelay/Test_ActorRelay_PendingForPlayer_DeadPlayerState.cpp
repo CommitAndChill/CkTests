@@ -49,8 +49,8 @@ bool FCkTest_ActorRelay_PendingForPlayer_DeadPlayerState::RunTest(const FString&
 
             Scenario->_Group = Group;
 
-            if (NOT TestFalse(TEXT("SETUP: nothing waits on the probe group before the test subscribes"),
-                Group->_OnChannelReadyChanged.IsBound()))
+            if (NOT TestEqual(TEXT("SETUP: nothing waits on the probe group before the test acquires"),
+                Group->Get_PendingAcquireCount(), 0))
             { return; }
 
             auto* Departed = InWorld->SpawnActor<APlayerState>();
@@ -61,15 +61,15 @@ bool FCkTest_ActorRelay_PendingForPlayer_DeadPlayerState::RunTest(const FString&
             UCk_Utils_PendingActorRelay_UE::Promise_OnAcquired(Pending,
                 [Scenario](FCk_ActorRelay_ChannelResult) { ++Scenario->_CallbackCount; });
 
-            if (NOT TestTrue(TEXT("SETUP: the acquire waits, subscribed to channel-ready changes"),
-                Group->_OnChannelReadyChanged.IsBound()))
+            if (NOT TestEqual(TEXT("SETUP: the acquire waits"),
+                Group->Get_PendingAcquireCount(), 1))
             { return; }
 
             Departed->Destroy();
             Group->DoBroadcastChannelReadyChanged();
 
-            TestFalse(TEXT("a pending acquire for a destroyed player state unsubscribes on the next channel-ready change"),
-                Group->_OnChannelReadyChanged.IsBound());
+            TestEqual(TEXT("a pending acquire for a destroyed player state is dropped on the next channel-ready change"),
+                Group->Get_PendingAcquireCount(), 0);
             TestEqual(TEXT("the dropped acquire never resolves"), Scenario->_CallbackCount, 0);
         })));
 
