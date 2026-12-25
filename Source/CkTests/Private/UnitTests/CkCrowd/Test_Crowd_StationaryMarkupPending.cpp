@@ -17,9 +17,13 @@
 #include "CkNavigation/Nav/CkNav_Fragment.h"
 #include "CkNavigation/NavSurface/CkNavSurface_Fragment.h"
 #include "CkNavigation/NavSurface/CkNavSurface_Utils.h"
+#include "CkShapes/Box/CkShapeBox_Fragment_Data.h"
 
 #include "Engine/World.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/StrongObjectPtr.h"
 
+#include "../CkTest_CompletionListener.h"
 #include "../CkUnitTest_Common.h"
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -126,10 +130,49 @@ bool FCkTest_Crowd_StationaryMarkupPending_InitialRoutesDoNotPaint::RunTest(cons
         return false;
     }
 
-    // Paint once while idle so the first empty-slot case also proves the new initial-pending branch
-    // removes a pre-existing request before it can be confirmed by a provider drain.
     const auto DelaySeconds = Settings->Get_StationaryMarkupDelaySeconds();
     const auto SettleSeconds = DelaySeconds + 0.25f;
+
+    // EndPlay can run a last stationary pass after ECS has closed child creation. Exercise the
+    // real admission barrier synchronously without ticking or tearing down the fixture itself.
+    auto* Ecs = World->GetSubsystem<UCk_EcsWorld_Subsystem_UE>();
+    if (NOT TestNotNull(TEXT("the world has an ECS subsystem"), Ecs) ||
+        NOT TestTrue(TEXT("markup starts with an open world"), Ecs->Get_LoadHold() == ECk_EcsWorld_LoadHold::None))
+    {
+        Teardown();
+        return false;
+    }
+    const auto Listener = TStrongObjectPtr<UCk_Test_CompletionListener_UE>{
+        NewObject<UCk_Test_CompletionListener_UE>(GetTransientPackage())};
+    auto Completion = FCk_Delegate_Request_OnCompleted{};
+    Completion.BindDynamic(Listener.Get(), &UCk_Test_CompletionListener_UE::OnRequestCompleted);
+    const auto Children = UCk_Utils_EntityLifetime_UE::Get_LifetimeDependents(WorldEntity);
+    {
+        Ecs->Set_LoadHold(ECk_EcsWorld_LoadHold::Teardown);
+        ON_SCOPE_EXIT { Ecs->Set_LoadHold(ECk_EcsWorld_LoadHold::None); };
+        TestFalse(TEXT("world admission is closed"), UCk_Utils_EntityLifetime_UE::Get_CanCreateEntity(WorldEntity));
+        const auto Rejected = UCk_Utils_NavSurface_UE::Request_ImpassableBox(
+            World, FCk_Request_NavSurface_AreaMarkup{
+                FCk_AnyShape{FCk_ShapeBox_Dimensions{FVector{100.0}}}, FGameplayTag{}}, Completion);
+        TestFalse(TEXT("a rejected paint has no entity"), ck::IsValid(Rejected));
+        TestEqual(TEXT("refusal completes synchronously once"), Listener->_TimesRequestCompleted, 1);
+        TestTrue(TEXT("refusal reports that no work was queued"),
+            Listener->_LastRequestResult == ECk_Request_OperationResult::Failed_NotEnqueued);
+
+        RunStationaryMarkup(Idle, SettleSeconds);
+        const auto& Refused = Idle.Get<ck::FFragment_CrowdAgent_NavMarkup>();
+        TestFalse(TEXT("the idle agent publishes no paint"), ck::IsValid(Refused.Get_Markup()));
+        TestEqual(TEXT("no radius was published"), Refused.Get_MarkupRadiusUu(), 0.0f);
+        TestEqual(TEXT("no height was published"), Refused.Get_MarkupVerticalHalfExtentUu(), 0.0f);
+        TestFalse(TEXT("the rejected agent has no confirmation"),
+            Refused.Get_ConfirmedOnMesh() || Idle.Has<ck::FTag_CrowdAgent_StationaryMarkupConfirmed>());
+    }
+    TestTrue(TEXT("neither refusal created world dependents"),
+        UCk_Utils_EntityLifetime_UE::Get_LifetimeDependents(WorldEntity) == Children);
+    TestFalse(TEXT("no requests are awaiting a provider"), ck::nav_surface::Get_HasPendingMarkupWork(World));
+
+    // Paint once while idle so the first empty-slot case also proves the new initial-pending branch
+    // removes a pre-existing request before it can be confirmed by a provider drain.
     RunStationaryMarkup(PendingWithEmptySlot[0], SettleSeconds);
     if (NOT TestTrue(TEXT("the idle setup pass created a real markup request"),
         ck::IsValid(PendingWithEmptySlot[0].Get<ck::FFragment_CrowdAgent_NavMarkup>().Get_Markup())))
@@ -194,6 +237,7 @@ bool FCkTest_Crowd_StationaryMarkupPending_InitialRoutesDoNotPaint::RunTest(cons
     RunStationaryMarkup(Installed, SettleSeconds);
     RunStationaryMarkup(RetainedRoutePending, SettleSeconds);
     RunStationaryMarkup(Idle, SettleSeconds);
+    TestEqual(TEXT("later paints do not fire a rejected callback again"), Listener->_TimesRequestCompleted, 1);
     for (const auto& Agent : PendingWithEmptySlot)
     {
         const auto& Markup = Agent.Get<ck::FFragment_CrowdAgent_NavMarkup>();
