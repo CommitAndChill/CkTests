@@ -71,6 +71,7 @@ bool FCkSnapshot_MontagePlayer_HandlerRoundTrip::RunTest(const FString& Paramete
         Play.Get_AuthoritativePlayInstanceId(), SavedState.Get_PlayInstanceId());
     TestEqual(TEXT("pause targets the restored play instance"),
         Pause.Get_AuthoritativePlayInstanceId(), SavedState.Get_PlayInstanceId());
+    TestTrue(TEXT("a restored play catches up to the authority"), Play.Get_CatchUpToAuthority());
     TestTrue(TEXT("hydration requests use replication semantics"), Play.Get_FromReplication() && Pause.Get_FromReplication());
     return true;
 }
