@@ -11,6 +11,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/ScopeExit.h"
 #include "StructUtils/InstancedStruct.h"
@@ -51,6 +52,14 @@ namespace ck_test_snapshot_level_root_removal_contract
     const auto CommittedMutationSlot = FName{TEXT("Ck_LevelRootRemoval_CommittedMutation")};
     const auto SpawnerCancelledSlot = FName{TEXT("Ck_LevelRootRemoval_SpawnerCancelled")};
     const auto SpawnerCommittedSlot = FName{TEXT("Ck_LevelRootRemoval_SpawnerCommitted")};
+    // One set per test: a gate runs these in several editors at once and they share one save folder.
+    const auto TravelAfterRemovalSlot = FName{TEXT("Ck_LevelRootRemoval_Travel_AfterRemoval")};
+    const auto TravelNewWorldSlot = FName{TEXT("Ck_LevelRootRemoval_Travel_NewWorld")};
+    const auto LoadedBeforeRemovalSlot = FName{TEXT("Ck_LevelRootRemoval_Loaded_BeforeRemoval")};
+    const auto LoadedAfterRemovalSlot = FName{TEXT("Ck_LevelRootRemoval_Loaded_AfterRemoval")};
+    const auto LoadedNewWorldSlot = FName{TEXT("Ck_LevelRootRemoval_Loaded_NewWorld")};
+    const auto HostedBeforeRemovalSlot = FName{TEXT("Ck_LevelRootRemoval_Hosted_BeforeRemoval")};
+    const auto HostedAfterRemovalSlot = FName{TEXT("Ck_LevelRootRemoval_Hosted_AfterRemoval")};
     const auto SpawnerProbeName = FName{TEXT("Ck_LevelRootRemoval_SpawnerProbe")};
 
     struct FInjectedSpawnerState
@@ -123,6 +132,189 @@ namespace ck_test_snapshot_level_root_removal_contract
     {
         return Cast<UCk_Snapshot_SaveGame>(
             UGameplayStatics::LoadGameFromSlot(InSlotName.ToString(), 0));
+    }
+
+    auto Install_SpawnerInjector(
+        const TSharedRef<FInjectedSpawnerState>& InState,
+        TSubclassOf<UCk_EntityScript_UE> InProbeClass) -> void
+    {
+        InState->InjectionHandle = FWorldDelegates::OnPostWorldInitialization.AddLambda(
+            [InState, InProbeClass](UWorld* InWorld, const UWorld::InitializationValues) -> void
+            {
+                if (InWorld == nullptr || InWorld->WorldType != EWorldType::PIE ||
+                    UWorld::RemovePIEPrefix(InWorld->GetPackage()->GetName()) != EntryMap)
+                { return; }
+
+                auto SpawnParams = FActorSpawnParameters{};
+                SpawnParams.Name = SpawnerProbeName;
+                SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+                auto* Spawner = InWorld->SpawnActor<ACk_EntitySpawner_UE>(
+                    ACk_EntitySpawner_UE::StaticClass(), FTransform::Identity, SpawnParams);
+                if (Spawner == nullptr)
+                {
+                    InState->Failure = TEXT("world initialization could not inject the authored spawner probe");
+                    return;
+                }
+
+                // The linker sets this on a real serialized map actor. Installing the real spawner before BeginPlay
+                // with that exact production discriminator lets each OpenLevel rebuild the same authored identity
+                // without adding a binary map fixture solely for this C++ contract.
+                Spawner->SetFlags(RF_WasLoaded);
+                Spawner->EditorOnly_InitializeEntityScript(InProbeClass);
+
+                const auto Identity = ck::save_key::Get_LevelPlacedIdentity(Spawner);
+                const auto InjectedKey = FGuid::NewDeterministicGuid(Identity);
+                if (Identity.IsEmpty() || NOT InjectedKey.IsValid())
+                {
+                    InState->Failure = TEXT("injected authored spawner produced no deterministic level identity");
+                    return;
+                }
+                if (InState->ExpectedKey.IsValid() && InState->ExpectedKey != InjectedKey)
+                {
+                    InState->Failure = TEXT("the same authored spawner name changed identity across OpenLevel travel");
+                    return;
+                }
+
+                InState->ExpectedKey = InjectedKey;
+                ++InState->NumInjectedWorlds;
+            });
+    }
+
+    auto Enqueue_TravelWithoutLoad(
+        FAutomationTestBase* InTest,
+        const TSharedRef<FInjectedSpawnerState>& InState) -> void
+    {
+        const auto NumInjectedBeforeTravel = MakeShared<int32>(0);
+
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(InTest,
+            FCk_NetAutoTest_Assertion::CreateLambda([InState, NumInjectedBeforeTravel]() -> bool
+            {
+                auto* World = Get_CurrentPIEWorld();
+                if (World == nullptr)
+                { return false; }
+
+                *NumInjectedBeforeTravel = InState->NumInjectedWorlds;
+                UGameplayStatics::OpenLevel(World, FName{*EntryMap});
+                return true;
+            }), TEXT("a plain OpenLevel starts from a live PIE world")));
+
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(InTest,
+            FCk_NetAutoTest_Condition::CreateLambda([InState, NumInjectedBeforeTravel]() -> bool
+            {
+                return InState->NumInjectedWorlds > *NumInjectedBeforeTravel &&
+                    Count_SaveKeys(Get_CurrentPIEWorld(), &InState->ExpectedKey) == 1;
+            }),
+            60.0, TEXT("the next world to bring its own authored root up")));
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(10));
+    }
+
+    // The save is judged by the slot on disk: Get_LastSaveReport keeps its old value when a save is refused early.
+    auto Check_NewWorldHasNoOldRemoval(
+        FAutomationTestBase* InTest,
+        const TSharedRef<FInjectedSpawnerState>& InState,
+        const FName InSlotName) -> FGuid
+    {
+        auto* World = Get_CurrentPIEWorld();
+        auto* Subsystem = Get_SnapshotSubsystem(World);
+        InTest->TestNotNull(TEXT("snapshot subsystem is valid in the new world"), Subsystem);
+        if (Subsystem == nullptr)
+        { return {}; }
+
+        InTest->TestFalse(TEXT("a removal made in an earlier world does not suppress the new world's root"),
+            Subsystem->TestOnly_Get_IsSaveKeySuppressed(InState->ExpectedKey));
+
+        UGameplayStatics::DeleteGameInSlot(InSlotName.ToString(), 0);
+        Subsystem->Request_Save(InSlotName, FCk_Delegate_OnSaveComplete{});
+        auto* Save = Load_SaveGame(InSlotName);
+        InTest->TestNotNull(TEXT("the new world can be saved"), Save);
+        if (Save != nullptr)
+        {
+            InTest->TestFalse(TEXT("the new world's save does not record the old removal"),
+                Save->_HeaderV3.Get_SuppressedSaveKeys().Contains(InState->ExpectedKey));
+        }
+        UGameplayStatics::DeleteGameInSlot(InSlotName.ToString(), 0);
+
+        const auto LevelRoot = Find_SaveKey(World, InState->ExpectedKey);
+        InTest->TestTrue(TEXT("the new world has its own live authored root"), ck::IsValid(LevelRoot));
+        if (ck::Is_NOT_Valid(LevelRoot))
+        { return {}; }
+
+        const auto Retirement = Subsystem->Request_BeginSaveKeyRetirement(LevelRoot);
+        InTest->TestEqual(TEXT("the new world's authored root can be picked up"), Retirement, InState->ExpectedKey);
+        return Retirement;
+    }
+
+    auto Request_RemoveAuthoredRoot(
+        FAutomationTestBase* InTest,
+        UWorld* InWorld,
+        const TSharedRef<FInjectedSpawnerState>& InState) -> void
+    {
+        auto* Subsystem = Get_SnapshotSubsystem(InWorld);
+        auto LevelRoot = Find_SaveKey(InWorld, InState->ExpectedKey);
+        InTest->TestTrue(TEXT("the authored root is live before its removal"),
+            Subsystem != nullptr && ck::IsValid(LevelRoot) && InState->Failure.IsEmpty());
+        if (Subsystem == nullptr || ck::Is_NOT_Valid(LevelRoot))
+        { return; }
+
+        const auto Retirement = Subsystem->Request_BeginSaveKeyRetirement(LevelRoot);
+        InTest->TestTrue(TEXT("the authored root's removal commits"),
+            Subsystem->Request_CommitSaveKeyRetirement(Retirement));
+        UCk_Utils_EntityLifetime_UE::Request_DestroyEntity(LevelRoot);
+    }
+
+    auto Enqueue_WaitForLoad(FAutomationTestBase* InTest) -> void
+    {
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(InTest,
+            FCk_NetAutoTest_Condition::CreateLambda([]() -> bool
+            {
+                const auto* Subsystem = Get_SnapshotSubsystem(Get_CurrentPIEWorld());
+                return Subsystem != nullptr && NOT Subsystem->Get_IsLoadInProgress();
+            }),
+            60.0, TEXT("the load to finish")));
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(60));
+    }
+
+    auto Enqueue_HostedLoad(FAutomationTestBase* InTest, const FName InSlotName) -> void
+    {
+        const auto PreLoadServer = MakeShared<TWeakObjectPtr<UWorld>>();
+        const auto PreLoadClient = MakeShared<TWeakObjectPtr<UWorld>>();
+
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+            FCk_NetAutoTest_ServerAction::CreateLambda(
+            [InTest, InSlotName, PreLoadServer, PreLoadClient](UWorld* InServer) -> void
+            {
+                auto* Subsystem = Get_SnapshotSubsystem(InServer);
+                InTest->TestNotNull(TEXT("host snapshot subsystem is valid before the load"), Subsystem);
+                if (Subsystem == nullptr)
+                { return; }
+
+                *PreLoadServer = InServer;
+                *PreLoadClient = ck::auto_test::net::Get_ClientWorld(0);
+
+                Subsystem->Request_Load(InSlotName, FCk_Delegate_OnLoadComplete{});
+                InTest->TestTrue(TEXT("the host's load starts"), Subsystem->Get_IsLoadInProgress());
+            })));
+
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitUntil(InTest,
+            FCk_NetAutoTest_Condition::CreateLambda([PreLoadServer, PreLoadClient]() -> bool
+            {
+                const auto IsOnMap = [](const UWorld* InWorld) -> bool
+                {
+                    return InWorld != nullptr && InWorld->HasBegunPlay() &&
+                        UWorld::RemovePIEPrefix(InWorld->GetPackage()->GetName()) == EntryMap;
+                };
+
+                auto* Server = ck::auto_test::net::Get_ServerWorld();
+                const auto* Client = ck::auto_test::net::Get_ClientWorld(0);
+                if (NOT IsOnMap(Server) || Server == PreLoadServer->Get() ||
+                    NOT IsOnMap(Client) || Client == PreLoadClient->Get())
+                { return false; }
+
+                const auto* Subsystem = Get_SnapshotSubsystem(Server);
+                return Subsystem != nullptr && NOT Subsystem->Get_IsLoadInProgress();
+            }),
+            60.0, TEXT("the host and its guest to arrive in the loaded world")));
+        ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(60));
     }
 
     auto Resolve_LevelRootProbeClass() -> TSubclassOf<UCk_EntityScript_UE>
@@ -551,46 +743,7 @@ bool FCkSnapshot_LevelRootCkEntitySpawnerRemovalTravelRoundTrip::RunTest(const F
     { return false; }
 
     const auto State = MakeShared<FInjectedSpawnerState>();
-    State->InjectionHandle = FWorldDelegates::OnPostWorldInitialization.AddLambda(
-        [State, ProbeClass](UWorld* InWorld, const UWorld::InitializationValues) -> void
-        {
-            if (InWorld == nullptr || InWorld->WorldType != EWorldType::PIE ||
-                UWorld::RemovePIEPrefix(InWorld->GetPackage()->GetName()) != EntryMap)
-            { return; }
-
-            auto SpawnParams = FActorSpawnParameters{};
-            SpawnParams.Name = SpawnerProbeName;
-            SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-            auto* Spawner = InWorld->SpawnActor<ACk_EntitySpawner_UE>(
-                ACk_EntitySpawner_UE::StaticClass(), FTransform::Identity, SpawnParams);
-            if (Spawner == nullptr)
-            {
-                State->Failure = TEXT("world initialization could not inject the authored spawner probe");
-                return;
-            }
-
-            // The linker sets this on a real serialized map actor. Installing the real spawner before BeginPlay
-            // with that exact production discriminator lets each OpenLevel rebuild the same authored identity
-            // without adding a binary map fixture solely for this C++ contract.
-            Spawner->SetFlags(RF_WasLoaded);
-            Spawner->EditorOnly_InitializeEntityScript(ProbeClass);
-
-            const auto Identity = ck::save_key::Get_LevelPlacedIdentity(Spawner);
-            const auto InjectedKey = FGuid::NewDeterministicGuid(Identity);
-            if (Identity.IsEmpty() || NOT InjectedKey.IsValid())
-            {
-                State->Failure = TEXT("injected authored spawner produced no deterministic level identity");
-                return;
-            }
-            if (State->ExpectedKey.IsValid() && State->ExpectedKey != InjectedKey)
-            {
-                State->Failure = TEXT("the same authored spawner name changed identity across OpenLevel travel");
-                return;
-            }
-
-            State->ExpectedKey = InjectedKey;
-            ++State->NumInjectedWorlds;
-        });
+    Install_SpawnerInjector(State, ProbeClass);
 
     ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(SinglePIEClient, EntryMap));
     ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(SinglePIEWorld, PIEReadyTimeoutSeconds));
@@ -757,6 +910,272 @@ bool FCkSnapshot_LevelRootCkEntitySpawnerRemovalTravelRoundTrip::RunTest(const F
         }), TEXT("committed authored-spawner removal suppresses the next level copy")));
 
     ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_EndPIE());
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkSnapshot_LevelRootRemovalEndsWithItsWorld,
+    "Ck.Snapshot.LevelRootRemoval.RemovalEndsWithItsWorld",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCkSnapshot_LevelRootRemovalEndsWithItsWorld::RunTest(const FString& Parameters)
+{
+    using namespace ck_test_snapshot_level_root_removal_contract;
+
+    const auto ProbeClass = Resolve_LevelRootProbeClass();
+    TestTrue(TEXT("authored-root probe EntityScript resolves"), ProbeClass != nullptr);
+    if (ProbeClass == nullptr)
+    { return false; }
+
+    const auto State = MakeShared<FInjectedSpawnerState>();
+    Install_SpawnerInjector(State, ProbeClass);
+
+    // One PIE session on purpose: a second one would bring a new GameInstance and hide a leaked removal.
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(SinglePIEClient, EntryMap));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(SinglePIEWorld, PIEReadyTimeoutSeconds));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(60));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+        FCk_NetAutoTest_ServerAction::CreateLambda([this, State](UWorld* InServer) -> void
+        { Request_RemoveAuthoredRoot(this, InServer, State); })));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(10));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+        FCk_NetAutoTest_ServerAction::CreateLambda([this, State](UWorld* InServer) -> void
+        {
+            auto* Subsystem = Get_SnapshotSubsystem(InServer);
+            TestNotNull(TEXT("snapshot subsystem is valid after the removal"), Subsystem);
+            if (Subsystem == nullptr)
+            { return; }
+
+            UGameplayStatics::DeleteGameInSlot(TravelAfterRemovalSlot.ToString(), 0);
+            Subsystem->Request_Save(TravelAfterRemovalSlot, FCk_Delegate_OnSaveComplete{});
+            const auto* Save = Load_SaveGame(TravelAfterRemovalSlot);
+            TestTrue(TEXT("the world the removal was made in still saves and records it"),
+                Save != nullptr && Save->_HeaderV3.Get_SuppressedSaveKeys().Contains(State->ExpectedKey));
+            UGameplayStatics::DeleteGameInSlot(TravelAfterRemovalSlot.ToString(), 0);
+        })));
+
+    Enqueue_TravelWithoutLoad(this, State);
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+        {
+            Check_NewWorldHasNoOldRemoval(this, State, TravelNewWorldSlot);
+            return true;
+        }), TEXT("a committed removal ends with its world")));
+
+    // The check above leaves its own retirement open, so this travel happens with a removal still pending.
+    Enqueue_TravelWithoutLoad(this, State);
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+        {
+            Check_NewWorldHasNoOldRemoval(this, State, TravelNewWorldSlot);
+            Remove_SpawnerInjector(State);
+            return true;
+        }), TEXT("a pending removal ends with its world")));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_EndPIE());
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkSnapshot_LevelRootLoadedRemovalEndsWithItsWorld,
+    "Ck.Snapshot.LevelRootRemoval.LoadedRemovalEndsWithItsWorld",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCkSnapshot_LevelRootLoadedRemovalEndsWithItsWorld::RunTest(const FString& Parameters)
+{
+    using namespace ck_test_snapshot_level_root_removal_contract;
+
+    const auto ProbeClass = Resolve_LevelRootProbeClass();
+    TestTrue(TEXT("authored-root probe EntityScript resolves"), ProbeClass != nullptr);
+    if (ProbeClass == nullptr)
+    { return false; }
+
+    const auto State = MakeShared<FInjectedSpawnerState>();
+    Install_SpawnerInjector(State, ProbeClass);
+
+    AddExpectedErrorPlain(TEXT("Request_Load: rebuild stalled (no progress)"),
+        EAutomationExpectedErrorFlags::Contains, -1);
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(SinglePIEClient, EntryMap));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(SinglePIEWorld, PIEReadyTimeoutSeconds));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(60));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+        FCk_NetAutoTest_ServerAction::CreateLambda([this, State](UWorld* InServer) -> void
+        {
+            UGameplayStatics::DeleteGameInSlot(LoadedBeforeRemovalSlot.ToString(), 0);
+            UGameplayStatics::DeleteGameInSlot(LoadedAfterRemovalSlot.ToString(), 0);
+
+            if (auto* Subsystem = Get_SnapshotSubsystem(InServer);
+                Subsystem != nullptr)
+            { Subsystem->Request_Save(LoadedBeforeRemovalSlot, FCk_Delegate_OnSaveComplete{}); }
+
+            Request_RemoveAuthoredRoot(this, InServer, State);
+        })));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(10));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+        FCk_NetAutoTest_ServerAction::CreateLambda([this](UWorld* InServer) -> void
+        {
+            auto* Subsystem = Get_SnapshotSubsystem(InServer);
+            TestNotNull(TEXT("snapshot subsystem is valid before the first load"), Subsystem);
+            if (Subsystem == nullptr)
+            { return; }
+
+            Subsystem->Request_Save(LoadedAfterRemovalSlot, FCk_Delegate_OnSaveComplete{});
+            Subsystem->Request_Load(LoadedAfterRemovalSlot, FCk_Delegate_OnLoadComplete{});
+            TestTrue(TEXT("loading the save made after the removal starts"), Subsystem->Get_IsLoadInProgress());
+        })));
+    Enqueue_WaitForLoad(this);
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+        {
+            auto* World = Get_CurrentPIEWorld();
+            const auto* Subsystem = Get_SnapshotSubsystem(World);
+            TestTrue(TEXT("the loaded world suppresses the removed root"),
+                Subsystem != nullptr && Subsystem->TestOnly_Get_IsSaveKeySuppressed(State->ExpectedKey));
+            TestEqual(TEXT("the loaded world has no authored root"), Count_SaveKeys(World, &State->ExpectedKey), 0);
+            return true;
+        }), TEXT("the load applies the saved removal")));
+
+    Enqueue_TravelWithoutLoad(this, State);
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+        {
+            const auto Retirement = Check_NewWorldHasNoOldRemoval(this, State, LoadedNewWorldSlot);
+
+            auto* Subsystem = Get_SnapshotSubsystem(Get_CurrentPIEWorld());
+            if (Subsystem == nullptr)
+            { return true; }
+
+            if (Retirement.IsValid())
+            { Subsystem->Request_CommitSaveKeyRetirement(Retirement); }
+
+            Subsystem->Request_Load(LoadedBeforeRemovalSlot, FCk_Delegate_OnLoadComplete{});
+            TestTrue(TEXT("loading the save made before the removal starts"), Subsystem->Get_IsLoadInProgress());
+            return true;
+        }), TEXT("a loaded removal ends with its world")));
+    Enqueue_WaitForLoad(this);
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+        {
+            auto* World = Get_CurrentPIEWorld();
+            const auto* Subsystem = Get_SnapshotSubsystem(World);
+            TestTrue(TEXT("a save made before the removal suppresses nothing"),
+                Subsystem != nullptr && NOT Subsystem->TestOnly_Get_IsSaveKeySuppressed(State->ExpectedKey));
+            TestEqual(TEXT("a save made before the removal brings the authored root back once"),
+                Count_SaveKeys(World, &State->ExpectedKey), 1);
+
+            UGameplayStatics::DeleteGameInSlot(LoadedBeforeRemovalSlot.ToString(), 0);
+            UGameplayStatics::DeleteGameInSlot(LoadedAfterRemovalSlot.ToString(), 0);
+            Remove_SpawnerInjector(State);
+            return true;
+        }), TEXT("a load replaces the removals made since its save")));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_EndPIE());
+    return true;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FCkSnapshot_LevelRootRemovalSurvivesHostedLoad,
+    "Ck.Snapshot.LevelRootRemoval.RemovalSurvivesHostedLoad",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCkSnapshot_LevelRootRemovalSurvivesHostedLoad::RunTest(const FString& Parameters)
+{
+    using namespace ck_test_snapshot_level_root_removal_contract;
+
+    const auto ProbeClass = Resolve_LevelRootProbeClass();
+    TestTrue(TEXT("authored-root probe EntityScript resolves"), ProbeClass != nullptr);
+    if (ProbeClass == nullptr)
+    { return false; }
+
+    auto* SeamlessCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("net.AllowPIESeamlessTravel"));
+    TestNotNull(TEXT("the PIE seamless travel switch exists"), SeamlessCVar);
+    if (SeamlessCVar == nullptr)
+    { return false; }
+
+    const auto State = MakeShared<FInjectedSpawnerState>();
+    Install_SpawnerInjector(State, ProbeClass);
+
+    AddExpectedErrorPlain(TEXT("Request_Load: rebuild stalled (no progress)"),
+        EAutomationExpectedErrorFlags::Contains, -1);
+
+    const auto SeamlessBefore = SeamlessCVar->GetInt();
+    SeamlessCVar->Set(1, ECVF_SetByCode);
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_StartPIEMultiClient(MultiPIEClients, EntryMap));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_WaitForPIEReady(ListenServerAndClientWorlds, PIEReadyTimeoutSeconds));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(60));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+        FCk_NetAutoTest_ServerAction::CreateLambda([this, State](UWorld* InServer) -> void
+        {
+            UGameplayStatics::DeleteGameInSlot(HostedBeforeRemovalSlot.ToString(), 0);
+            UGameplayStatics::DeleteGameInSlot(HostedAfterRemovalSlot.ToString(), 0);
+
+            if (auto* Subsystem = Get_SnapshotSubsystem(InServer);
+                Subsystem != nullptr)
+            { Subsystem->Request_Save(HostedBeforeRemovalSlot, FCk_Delegate_OnSaveComplete{}); }
+
+            Request_RemoveAuthoredRoot(this, InServer, State);
+        })));
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_TickWorlds(10));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_RunOnServer(
+        FCk_NetAutoTest_ServerAction::CreateLambda([](UWorld* InServer) -> void
+        {
+            if (auto* Subsystem = Get_SnapshotSubsystem(InServer);
+                Subsystem != nullptr)
+            { Subsystem->Request_Save(HostedAfterRemovalSlot, FCk_Delegate_OnSaveComplete{}); }
+        })));
+    Enqueue_HostedLoad(this, HostedAfterRemovalSlot);
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+        {
+            auto* Server = ck::auto_test::net::Get_ServerWorld();
+            const auto* Subsystem = Get_SnapshotSubsystem(Server);
+            TestTrue(TEXT("the host is still a listen server, so the load kept its guest"),
+                Server != nullptr && Server->GetNetMode() == NM_ListenServer);
+            TestTrue(TEXT("a hosted load suppresses the removed root"),
+                Subsystem != nullptr && Subsystem->TestOnly_Get_IsSaveKeySuppressed(State->ExpectedKey));
+            TestEqual(TEXT("a hosted load has no authored root"), Count_SaveKeys(Server, &State->ExpectedKey), 0);
+            return true;
+        }), TEXT("a hosted load applies the saved removal")));
+
+    // The world being left has the removal, so this only passes if the new world's list came from the save.
+    Enqueue_HostedLoad(this, HostedBeforeRemovalSlot);
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([this, State]() -> bool
+        {
+            auto* Server = ck::auto_test::net::Get_ServerWorld();
+            const auto* Subsystem = Get_SnapshotSubsystem(Server);
+            TestTrue(TEXT("a hosted load of a save made before the removal suppresses nothing"),
+                Subsystem != nullptr && NOT Subsystem->TestOnly_Get_IsSaveKeySuppressed(State->ExpectedKey));
+            TestEqual(TEXT("a hosted load of a save made before the removal brings the authored root back once"),
+                Count_SaveKeys(Server, &State->ExpectedKey), 1);
+
+            UGameplayStatics::DeleteGameInSlot(HostedBeforeRemovalSlot.ToString(), 0);
+            UGameplayStatics::DeleteGameInSlot(HostedAfterRemovalSlot.ToString(), 0);
+            Remove_SpawnerInjector(State);
+            return true;
+        }), TEXT("a hosted load replaces the removals of the world it leaves")));
+
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_EndPIE());
+    ADD_LATENT_AUTOMATION_COMMAND(FCk_Latent_AssertCondition(this,
+        FCk_NetAutoTest_Assertion::CreateLambda([SeamlessCVar, SeamlessBefore]() -> bool
+        {
+            SeamlessCVar->Set(SeamlessBefore, ECVF_SetByCode);
+            return true;
+        }), TEXT("the PIE seamless travel switch is restored")));
     return true;
 }
 
